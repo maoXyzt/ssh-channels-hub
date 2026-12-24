@@ -434,28 +434,27 @@ fn missing_local_or_remote_is_rejected() {
   let err = toml::from_str::<AppConfig>(
     r#"
 [[channels]]
-name = "no-remote"
+name = "incomplete"
 hostname = "myserver"
 direction = "local->remote"
 local = "80"
 "#,
   )
   .expect_err("missing `remote` must be rejected");
-  assert!(err.to_string().contains("remote"));
+  assert!(err.to_string().contains("missing field `remote`"));
 
-  let err = toml::from_str::<AppConfig>(
+  let err = parse(
     r#"
 [[channels]]
-name = "no-local"
+name = "incomplete"
 hostname = "myserver"
 direction = "local->remote"
 remote = "80"
 "#,
   )
-  .unwrap()
   .build_channels()
   .expect_err("missing `local` must be rejected");
-  assert!(err.to_string().contains("local"));
+  assert!(err.to_string().contains("TCP requires local"));
 }
 
 #[test]

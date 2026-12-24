@@ -121,6 +121,12 @@ impl HttpGateway {
     mut request: Request<Incoming>,
     channel_name: &str,
   ) -> Result<Response<GatewayBody>, Infallible> {
+    if !supported_transfer_encoding(request.headers()) {
+      return Ok(text_response(
+        StatusCode::NOT_IMPLEMENTED,
+        "Unsupported transfer encoding\n",
+      ));
+    }
     // Hyper provides the downstream upgrade handoff only for HTTP/1.1.
     let is_websocket = request.version() == Version::HTTP_11
       && has_header_token(request.headers(), CONNECTION, "upgrade")
@@ -171,6 +177,10 @@ impl HttpGateway {
     let request = Request::from_parts(parts, incoming_body(body));
 
     match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, self.client.request(request)).await {
+      Ok(Ok(response)) if !supported_transfer_encoding(response.headers()) => Ok(text_response(
+        StatusCode::BAD_GATEWAY,
+        "Unsupported upstream transfer encoding\n",
+      )),
       Ok(Ok(mut response)) => {
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
           if !is_websocket
@@ -247,6 +257,16 @@ pub(crate) fn upstream_client_builder() -> Builder {
     .pool_timer(TokioTimer::new())
     .pool_idle_timeout(POOL_IDLE_TIMEOUT);
   builder
+}
+
+/// Hyper removes chunk framing but leaves other transfer codings applied.
+/// Reject chains (including repeated fields) before stripping hop headers.
+pub(crate) fn supported_transfer_encoding(headers: &HeaderMap) -> bool {
+  let mut values = headers.get_all(TRANSFER_ENCODING).iter();
+  match values.next() {
+    None => true,
+    Some(value) => value.as_bytes().eq_ignore_ascii_case(b"chunked") && values.next().is_none(),
+  }
 }
 
 /// Generate framing for the upstream hop from the decoded body. Hyper otherwise

@@ -3,13 +3,14 @@ use crate::{
   config::ChannelMode,
   http_gateway::{
     GatewayBody, UPSTREAM_HEADER_TIMEOUT, incoming_body, prepare_upstream_request,
-    strip_hop_by_hop_headers, text_response, upstream_client_builder,
+    strip_hop_by_hop_headers, supported_transfer_encoding, text_response, upstream_client_builder,
   },
 };
 use hyper::{
   Method, Request, Response, StatusCode,
   body::Incoming,
   header::{HOST, UPGRADE},
+  http::uri::Authority,
   service::service_fn,
 };
 use hyper_util::{
@@ -69,6 +70,15 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
   Ok(())
 }
 
+fn valid_authority(authority: &Authority) -> bool {
+  // host() keeps IPv6 brackets. port_u16() returns None for both an omitted
+  // port and a malformed one, so only accept omission for a bare host.
+  !authority.as_str().contains('@')
+    && !authority.host().is_empty()
+    && (authority.as_str() == authority.host()
+      || authority.port_u16().is_some_and(|port| port != 0))
+}
+
 async fn handle(
   mut request: Request<Incoming>,
   client: &Client<HttpConnector, Incoming>,
@@ -77,14 +87,17 @@ async fn handle(
   let invalid = || text_response(StatusCode::BAD_REQUEST, "Invalid proxy request target\n");
   let failed = || text_response(StatusCode::BAD_GATEWAY, "Upstream connection failed\n");
   let expired = || text_response(StatusCode::GATEWAY_TIMEOUT, "Upstream timed out\n");
+  if !supported_transfer_encoding(request.headers()) {
+    return Ok(text_response(
+      StatusCode::NOT_IMPLEMENTED,
+      "Unsupported transfer encoding\n",
+    ));
+  }
   let uri = request.uri();
   let Some(authority) = uri.authority() else {
     return Ok(invalid());
   };
-  if authority.as_str().contains('@')
-    || authority.host().is_empty()
-    || (authority.as_str() != authority.host() && authority.port_u16().is_none_or(|port| port == 0))
-  {
+  if !valid_authority(authority) {
     return Ok(invalid());
   }
   if request.method() == Method::CONNECT {
@@ -117,7 +130,10 @@ async fn handle(
   request.headers_mut().remove(HOST);
   Ok(
     match timeout(UPSTREAM_HEADER_TIMEOUT, client.request(request)).await {
-      Ok(Ok(mut response)) if response.status() != StatusCode::SWITCHING_PROTOCOLS => {
+      Ok(Ok(mut response))
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS
+          && supported_transfer_encoding(response.headers()) =>
+      {
         strip_hop_by_hop_headers(response.headers_mut());
         response.map(incoming_body)
       }
@@ -134,6 +150,16 @@ mod tests {
     io::{AsyncReadExt, duplex},
     net::TcpListener,
   };
+
+  #[test]
+  fn accepts_ipv6_with_optional_port_but_rejects_invalid_ports() {
+    for value in ["[::1]", "[::1]:8080", "localhost"] {
+      assert!(valid_authority(&value.parse().unwrap()), "{value}");
+    }
+    for value in ["[::1]:0", "[::1]:65536", "localhost:", "localhost:bad"] {
+      assert!(!valid_authority(&value.parse().unwrap()), "{value}");
+    }
+  }
 
   #[tokio::test]
   async fn response_survives_client_half_close() {
@@ -158,6 +184,51 @@ mod tests {
       let mut response = String::new();
       client.read_to_string(&mut response).await.unwrap();
       assert!(response.ends_with("\r\n\r\nlate"), "{response}");
+      task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+  }
+
+  #[tokio::test]
+  async fn rejects_unsupported_transfer_codings_on_both_hops() {
+    timeout(Duration::from_secs(5), async {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      for coding in ["gzip, chunked", "gzip\r\nTransfer-Encoding: chunked"] {
+        let (mut client, stream) = duplex(4096);
+        let task = tokio::spawn(serve(stream, ChannelMode::Http));
+        let request = format!(
+          "POST http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\n\
+           Transfer-Encoding: {coding}\r\nConnection: close\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 501"), "{response}");
+        task.await.unwrap().unwrap();
+      }
+
+      let (mut client, stream) = duplex(4096);
+      let task = tokio::spawn(serve(stream, ChannelMode::Mixed));
+      let request =
+        format!("GET http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+      client.write_all(request.as_bytes()).await.unwrap();
+      let (mut server, _) = listener.accept().await.unwrap();
+      let mut headers = Vec::new();
+      while !headers.ends_with(b"\r\n\r\n") {
+        headers.push(server.read_u8().await.unwrap());
+      }
+      server
+        .write_all(
+          b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        )
+        .await
+        .unwrap();
+      let mut response = String::new();
+      client.read_to_string(&mut response).await.unwrap();
+      assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+      assert!(!response.contains("abc"));
       task.await.unwrap().unwrap();
     })
     .await
