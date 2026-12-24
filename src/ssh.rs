@@ -1,8 +1,9 @@
 use crate::config::{
-  AuthConfig, ChannelConfig, ChannelTypeParams, Direction, Endpoint, JumpHopConfig, LocalEndpoint,
+  AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, JumpHopConfig,
   ReconnectionConfig,
 };
 use crate::error::{AppError, Result};
+use crate::http_gateway::HttpGateway;
 use crate::service::{ChannelHealth, ChannelStatus};
 use crate::ssh_config;
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder, Retryable};
@@ -186,21 +187,85 @@ struct ClientHandler {
 }
 
 #[derive(Clone)]
+enum ReverseTarget {
+  Socks5,
+  Tcp { local_host: String, local_port: u16 },
+  HttpGateway(Box<HttpGateway>),
+}
+
+#[derive(Clone)]
 struct ReverseDestination {
   channel_name: String,
-  target: LocalEndpoint,
+  target: ReverseTarget,
 }
 
 impl ReverseDestination {
-  async fn connect(
-    &self,
-    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
-  ) -> std::io::Result<TcpStream> {
+  async fn connect(&self) -> std::io::Result<TcpStream> {
     match &self.target {
-      LocalEndpoint::Tcp(endpoint) => {
-        TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await
+      ReverseTarget::Tcp {
+        local_host,
+        local_port,
+      } => TcpStream::connect((local_host.as_str(), *local_port)).await,
+      ReverseTarget::Socks5 | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Expected a fixed TCP destination",
+      )),
+    }
+  }
+
+  async fn relay(self, channel: russh::Channel<russh::client::Msg>) {
+    match self.target.clone() {
+      ReverseTarget::Tcp { .. } => match self.connect().await {
+        Ok(mut stream) => {
+          let mut channel_stream = channel.into_stream();
+          if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await
+          {
+            debug!(channel = %self.channel_name, error = ?error, "Forwarded-tcpip relay ended");
+          }
+        }
+        Err(error) => {
+          error!(
+            channel = %self.channel_name,
+            local = %self.local_addr(),
+            error = ?error,
+            "Failed to connect to local address for forwarded-tcpip"
+          );
+        }
+      },
+      ReverseTarget::Socks5 => {
+        let mut incoming = channel.into_stream();
+        let relay = async {
+          let mut outgoing = crate::socks5::connect(&mut incoming).await?;
+          tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
+        };
+        if let Err(error) = relay.await {
+          let _ = tokio::io::AsyncWriteExt::shutdown(&mut incoming).await;
+          debug!(channel = %self.channel_name, %error, "SOCKS5 connection ended");
+        }
       }
-      LocalEndpoint::Socks5 => crate::socks5::connect(stream).await,
+      ReverseTarget::HttpGateway(gateway) => {
+        if let Err(error) = gateway
+          .serve_connection(channel.into_stream(), self.channel_name.clone())
+          .await
+        {
+          debug!(channel = %self.channel_name, error = ?error, "HTTP gateway connection ended");
+        }
+      }
+    }
+  }
+
+  fn local_addr(&self) -> String {
+    match &self.target {
+      ReverseTarget::Tcp {
+        local_host,
+        local_port,
+      } if local_host.contains(':') => format!("[{}]:{}", local_host, local_port),
+      ReverseTarget::Tcp {
+        local_host,
+        local_port,
+      } => format!("{}:{}", local_host, local_port),
+      ReverseTarget::Socks5 => "SOCKS5".into(),
+      ReverseTarget::HttpGateway(_) => "HTTP gateway".to_string(),
     }
   }
 }
@@ -322,17 +387,9 @@ impl client::Handler for ClientHandler {
         let _ = channel.close().await;
         return;
       };
-      let mut incoming = channel.into_stream();
-      let relay = async {
-        let mut outgoing = destination.connect(&mut incoming).await?;
-        tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
-      };
       tokio::select! {
         _ = cancel.cancelled() => {},
-        result = relay => if let Err(error) = result {
-          let _ = tokio::io::AsyncWriteExt::shutdown(&mut incoming).await;
-          debug!(channel = %destination.channel_name, target = %destination.target, %error, "Reverse connection ended");
-        }
+        _ = destination.relay(channel) => {},
       }
     });
     Ok(())
@@ -830,6 +887,7 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
       remote_bind_port,
       local_connect_host,
       local_connect_port,
+      ..
     } => (
       Direction::RemoteToLocal,
       format!("{}:{}", local_connect_host, local_connect_port),
@@ -844,6 +902,12 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
     name: config.name.clone(),
     hostname: config.hostname.clone(),
     direction,
+    mode: match &config.params {
+      ChannelTypeParams::DirectTcpIp { .. } | ChannelTypeParams::ReverseSocks5 { .. } => {
+        ChannelMode::Tcp
+      }
+      ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
+    },
     local,
     remote,
     health,
@@ -894,18 +958,25 @@ async fn register_forwarded_tcpip(
       remote_bind_port,
       local_connect_host,
       local_connect_port,
-    } => (
-      remote_bind_host,
-      remote_bind_port,
-      LocalEndpoint::Tcp(Endpoint {
-        host: local_connect_host.clone(),
-        port: *local_connect_port,
-      }),
-    ),
+      mode,
+    } => {
+      let target = match mode {
+        ChannelMode::Tcp => ReverseTarget::Tcp {
+          local_host: local_connect_host.clone(),
+          local_port: *local_connect_port,
+        },
+        ChannelMode::HttpGateway => ReverseTarget::HttpGateway(Box::new(
+          HttpGateway::new(local_connect_host, *local_connect_port)
+            .map_err(AppError::SshChannel)?,
+        )),
+      };
+
+      (remote_bind_host, remote_bind_port, target)
+    }
     ChannelTypeParams::ReverseSocks5 {
       remote_bind_host,
       remote_bind_port,
-    } => (remote_bind_host, remote_bind_port, LocalEndpoint::Socks5),
+    } => (remote_bind_host, remote_bind_port, ReverseTarget::Socks5),
     _ => return Err(AppError::SshChannel("Expected reverse forward".into())),
   };
 
@@ -928,8 +999,9 @@ async fn register_forwarded_tcpip(
   };
   let destination = ReverseDestination {
     channel_name: config.name.clone(),
-    target: target.clone(),
+    target,
   };
+  let local = destination.local_addr();
   reverse_routes.send_modify(|routes| {
     routes.insert(actual_port, destination);
   });
@@ -937,7 +1009,7 @@ async fn register_forwarded_tcpip(
   info!(
       channel = %config.name,
       remote = %format!("{}:{}", remote_bind_host, actual_port),
-      local = %target,
+      local = %local,
       "Remote forward active (incoming connections will be bridged to local)"
   );
   set_health(&health, ChannelHealth::Connected);
@@ -1463,12 +1535,12 @@ mod tests {
 
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      target: LocalEndpoint::Tcp(Endpoint {
-        host: "localhost".into(),
-        port: local_port,
-      }),
+      target: ReverseTarget::Tcp {
+        local_host: "localhost".into(),
+        local_port,
+      },
     };
-    let mut stream = destination.connect(&mut tokio::io::empty()).await.unwrap();
+    let mut stream = destination.connect().await.unwrap();
     stream.write_all(b"ping").await.unwrap();
     let mut response = [0; 4];
     stream.read_exact(&mut response).await.unwrap();
@@ -1480,13 +1552,13 @@ mod tests {
   fn reverse_destination_brackets_ipv6_local_address() {
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      target: LocalEndpoint::Tcp(Endpoint {
-        host: "::1".into(),
-        port: 443,
-      }),
+      target: ReverseTarget::Tcp {
+        local_host: "::1".into(),
+        local_port: 443,
+      },
     };
 
-    assert_eq!(destination.target.to_string(), "[::1]:443");
+    assert_eq!(destination.local_addr(), "[::1]:443");
   }
 
   #[test]

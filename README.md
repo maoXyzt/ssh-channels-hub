@@ -115,6 +115,7 @@ hostname  = "ssh-config-alias"                  # required; resolves via ~/.ssh/
 direction = "local->remote" | "remote->local"   # required
 local     = "port" | "host:port" | "URL" | "socks5"  # required, this machine's side
 remote    = "port" | "host:port" | "URL"        # required, the SSH server's side
+mode      = "tcp" | "http-gateway"              # optional, default: tcp
 ```
 
 `local` and `remote` always name the address on their respective side regardless of direction. Direction decides who listens:
@@ -131,11 +132,46 @@ Endpoints accept:
 - `"[::1]:3306"` → IPv6
 - `"https://api.internal/v1"` → `api.internal:443` (HTTP defaults to 80)
 
-For `remote->local`, this machine resolves and dials the `local` hostname for every incoming connection. URL paths are not part of the TCP target. HTTPS remains end-to-end: the daemon does not terminate TLS or rewrite Host, SNI, or request paths.
+For `remote->local`, this machine resolves and dials the `local` hostname for every incoming connection. URL paths are not part of the TCP target. In the default `tcp` mode, HTTPS remains end-to-end: the daemon does not terminate TLS or rewrite Host, SNI, or request paths.
+
+#### Choose a forwarding mode
+
+| Need | Mode |
+| --- | --- |
+| Forward TCP traffic and let the client handle TLS, including HTTPS/WSS, mTLS, or HTTP/2 | Default `tcp`; omit `mode` |
+| Let the daemon handle TLS and upstream Host/SNI for one fixed HTTPS/WSS service | `http-gateway`; clients use HTTP/WS |
+
+TCP mode carries HTTPS/WSS end to end; gateway mode accepts HTTP/WS and uses
+HTTPS/WSS to the upstream. An `https://` endpoint alone does not enable
+gateway mode; in TCP mode it only supplies the target host and port.
+
+For gateway mode, add a reverse channel:
+
+```toml
+[[channels]]
+name      = "https-gateway"
+hostname  = "edge-server"
+direction = "remote->local"
+remote    = "5443"
+local     = "https://api.internal.example"
+mode      = "http-gateway"
+```
+
+On the SSH server, use `curl http://127.0.0.1:5443/v1` or connect a WebSocket
+client to `ws://127.0.0.1:5443/<actual-websocket-path>`.
+Both reach the same TLS upstream. `local = "api.internal.example:443"` is
+equivalent to the HTTPS URL.
+
+Gateway listeners must be loopback, and the SSH server must use
+`GatewayPorts no` or `clientspecified`. The client-to-loopback leg is plaintext;
+SSH encrypts traffic between the server and daemon.
+
+See the [step-by-step examples](docs/HowToUse.md#access-a-fixed-httpswss-service)
+or [configuration semantics and limits](docs/configuration.md#forwarding-modes).
 
 ### Web status page
 
-The Web status page is enabled by default, and its loopback URL is printed at startup. It shows channel endpoints, health, retries, latest errors, and host-key remediation commands.
+The Web status page is enabled by default, and its loopback URL is printed at startup. It shows channel endpoints, health, retries, latest errors, and host-key remediation commands. HTTP Gateway channels include a mode badge, the remote HTTP listener, and the local HTTPS upstream; **Open upstream** opens the upstream using HTTPS. Health describes the SSH channel, not upstream HTTP availability.
 
 **Open local** opens the channel's local endpoint. Set `[web].enabled = false` to disable the page; see the [configuration reference](docs/configuration.md) for other options.
 

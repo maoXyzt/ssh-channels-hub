@@ -73,6 +73,7 @@ strict = false
 | `direction` | string | yes | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
 | `local` | string | yes | Endpoint on this machine or `socks5` for reverse forwarding |
 | `remote` | string | yes | Endpoint on the SSH-server side |
+| `mode` | string | no | `"tcp"` (default) or `"http-gateway"` |
 
 The meanings are fixed: `local` always means this machine and `remote` always
 means the SSH-server side. `direction` determines which endpoint listens:
@@ -99,10 +100,53 @@ Both endpoints accept these forms:
 HTTP and HTTPS URLs default to ports 80 and 443 respectively. The path, query,
 and fragment are not part of the TCP target. For `remote->local`, the daemon
 resolves and dials the `local` hostname on this machine for every incoming
-connection; it does not cache a configured IP address. TLS is passed through
-end-to-end without terminating it or rewriting Host, SNI, or request paths.
-The remote client remains responsible for its URL, DNS/hostname mapping, and
-certificate verification.
+connection; it does not cache a configured IP address. In the default `tcp`
+mode, TLS is passed through end-to-end without terminating it or rewriting Host,
+SNI, or request paths. The remote client remains responsible for its URL,
+DNS/hostname mapping, and certificate verification.
+
+##### Forwarding modes
+
+`mode` defaults to `tcp`. Use `http-gateway` when remote clients should access
+one fixed HTTPS/WSS service through HTTP/WS and the daemon should handle
+upstream TLS and Host/SNI.
+
+| Behavior | `tcp` (default) | `http-gateway` |
+| --- | --- | --- |
+| Protocols | Any TCP, including HTTPS/WSS, mTLS and HTTP/2 | HTTP/1.1 and WebSocket |
+| Direction | Either direction | `remote->local` only |
+| Client URL for a TLS upstream | HTTPS/WSS with the upstream hostname | HTTP/WS on the server's loopback port |
+| Upstream TLS | Managed and verified by the client | Managed by the daemon, verified using native roots |
+| Host and SNI | Supplied by the client | Set to the configured upstream |
+| Remote listener | Normal forwarding rules | Loopback only |
+
+**Upstream address.** In gateway mode, `local = "https://api.internal.example"`
+and `local = "api.internal.example:443"` both select TLS and support HTTPS/WSS
+on the same upstream. A bare port such as `local = "8443"` means TLS to
+`127.0.0.1:8443`; the upstream certificate must be trusted and valid for that IP.
+Explicit `http://` endpoints are rejected.
+URL paths, queries and fragments in `local` are ignored; each client's request
+path and query are forwarded without adding a prefix.
+
+**Request and response handling.** The gateway streams bodies and preserves
+ordinary headers, including authorization headers, while removing hop-by-hop
+headers and setting the upstream Host. WebSocket upgrades switch to a
+bidirectional byte relay; upgrade requests must use HTTP/1.1. CONNECT and other upgrades are rejected.
+Upstream client-certificate configuration and HTTP/2 forwarding are not provided;
+use TCP mode when those are required.
+
+**Application URLs.** The gateway does not rewrite redirects, cookies or HTML
+URLs. Applications that generate absolute URLs may need their public/base URL
+configured to match the client's access URL. Clients must accept HTTP/WS URLs.
+
+**Listener and transport.** The client-to-loopback connection is plaintext.
+SSH encrypts the server-to-daemon leg; the daemon connects to the upstream using
+TLS. The SSH server must use `GatewayPorts no` or `clientspecified`:
+`GatewayPorts yes` ignores the requested loopback bind and can expose the
+plaintext listener on all interfaces.
+
+For complete configurations and client commands for both modes, see
+[Access a fixed HTTPS/WSS service](HowToUse.md#access-a-fixed-httpswss-service).
 
 Unknown fields are rejected instead of silently ignored.
 
@@ -560,6 +604,7 @@ strict = false
 | `direction` | string | ✅ | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
 | `local` | string | ✅ | 本机地址或反向代理模式 `socks5` |
 | `remote` | string | ✅ | 远端这一侧的地址 |
+| `mode` | string | 可选 | `"tcp"`（默认）或 `"http-gateway"` |
 
 **字段语义恒定**:`local` 永远表示本机这一侧、`remote` 永远表示 SSH 服务器这一侧 —— 与 `direction` 无关。变动的只是「谁监听 / 谁连接」:
 
@@ -582,8 +627,44 @@ strict = false
 
 HTTP / HTTPS URL 未指定端口时分别使用 80 / 443。URL 的 path、query 和 fragment
 不属于 TCP 连接目标。对于 `remote->local`，daemon 会在本机为每个远端新连接解析并
-拨号 `local` 域名，不会缓存一个固定目标 IP。TLS 端到端透传，daemon 不终止 TLS，
-也不改写 Host、SNI 或请求路径；远端客户端仍需自行处理 URL、域名映射和证书校验。
+拨号 `local` 域名，不会缓存一个固定目标 IP。默认 `tcp` 模式下，TLS 端到端透传，
+daemon 不终止 TLS，也不改写 Host、SNI 或请求路径；远端客户端仍需自行处理 URL、
+域名映射和证书校验。
+
+##### 转发模式
+
+`mode` 默认为 `tcp`。当远端客户端需要通过 HTTP/WS 访问固定的 HTTPS/WSS 服务，
+并由 daemon 处理上游 TLS 和 Host/SNI 时，使用 `http-gateway`。
+
+| 行为 | 默认 `tcp` | `http-gateway` |
+| --- | --- | --- |
+| 支持协议 | 任意 TCP，包括 HTTPS/WSS、mTLS、HTTP/2 | HTTP/1.1、WebSocket |
+| 方向 | 两种方向均可 | 仅 `remote->local` |
+| 访问 TLS 上游的客户端 URL | 使用上游域名的 HTTPS/WSS | 服务器 loopback 端口上的 HTTP/WS |
+| 上游 TLS | 由客户端建立并验证 | 由 daemon 建立，使用系统根证书验证 |
+| Host 和 SNI | 由客户端提供 | 设置为配置的上游 |
+| 远端监听 | 遵循普通转发规则 | 仅 loopback |
+
+**上游地址。** Gateway 模式下，`local = "https://api.internal.example"` 和
+`local = "api.internal.example:443"` 都使用 TLS，并同时支持 HTTPS/WSS。
+纯端口 `local = "8443"` 表示通过 TLS 连接 `127.0.0.1:8443`，
+证书必须受信任且对该 IP 有效。显式的 `http://` endpoint 会被拒绝。`local` URL 中的 path、query、fragment
+被忽略；客户端请求的路径和查询参数原样转发，不添加路径前缀。
+
+**请求与响应。** Gateway 流式转发 body，保留认证等普通 header，移除 hop-by-hop
+header，并设置上游 Host。WebSocket 升级仅接受 HTTP/1.1，升级后进行双向字节转发。
+不支持 CONNECT 或其他协议升级，也未提供上游客户端证书配置和 HTTP/2 转发；
+需要这些能力时使用 TCP 模式。
+
+**应用 URL。** Gateway 不改写重定向、Cookie 或 HTML URL。生成绝对 URL 的应用
+可能需要调整 public/base URL，使其与客户端访问地址一致。客户端必须支持 HTTP/WS URL。
+
+**监听与传输。** 客户端到 loopback 监听的连接是明文，服务器与 daemon 之间由 SSH
+加密，daemon 再通过 TLS 连接上游。SSH 服务器须使用 `GatewayPorts no` 或
+`clientspecified`；`GatewayPorts yes` 会忽略请求的 loopback 地址，可能将明文端口
+暴露到所有网卡。
+
+两种模式的完整配置与客户端命令见[访问固定的 HTTPS/WSS 服务](HowToUse.md#访问固定的-httpswss-服务)。
 
 未识别的字段会直接报错(`deny_unknown_fields`)，不会被静默忽略。
 

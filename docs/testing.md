@@ -63,8 +63,35 @@ curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
 
 Replace `/v1/models` with a real endpoint and add any required authentication.
 The `--connect-to` option only changes where curl connects; it does not change
-the request URL. Do not use `http://` for an HTTPS destination: the daemon
-passes TCP through unchanged and does not convert between HTTP and HTTPS.
+the request URL. Do not use `http://` for an HTTPS destination in the default
+TCP mode: the daemon passes TCP through unchanged and does not convert between
+HTTP and HTTPS.
+
+For a channel with `mode = "http-gateway"`, use the loopback HTTP URL instead;
+the daemon supplies the upstream Host, SNI, and HTTPS certificate verification:
+
+```bash
+curl -v 'http://127.0.0.1:5443/v1/models'
+```
+
+For a WebSocket endpoint, check the gateway handshake from the SSH server
+(replace `/events` with the service's WebSocket path):
+
+```bash
+curl --http1.1 --include --no-buffer --max-time 5 \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  'http://127.0.0.1:5443/events'
+```
+
+The WebSocket URL is `ws://127.0.0.1:5443/events`. Expect `101 Switching Protocols`
+and `Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`. Curl may time out after
+five seconds because the upgraded connection stays open; this checks the handshake,
+not WebSocket frame exchange. Add any authentication required by the service.
+
+A `502` response means the daemon could not complete the upstream request;
+check its logs for DNS, TCP, or TLS errors.
 
 Check the service status or debug logs:
 
@@ -131,8 +158,30 @@ curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
 ```
 
 把 `/v1/models` 换成真实接口，并按需添加认证信息。`--connect-to` 只改变
-curl 实际连接的位置，不改变请求 URL。目标是 HTTPS 服务时不要使用
-`http://`：daemon 只透传 TCP，不会在 HTTP 和 HTTPS 之间转换协议。
+curl 实际连接的位置，不改变请求 URL。默认 TCP 模式下，目标是 HTTPS 服务时
+不要使用 `http://`：daemon 只透传 TCP，不会在 HTTP 和 HTTPS 之间转换协议。
+
+对于 `mode = "http-gateway"` 的 channel，远端改用 loopback HTTP URL；daemon
+负责上游 Host、SNI 和 HTTPS 证书校验：
+
+```bash
+curl -v 'http://127.0.0.1:5443/v1/models'
+```
+
+WebSocket endpoint 应从 SSH 服务器使用下面的命令检查；将 `/events` 替换为实际路径，
+并补充服务需要的认证。客户端 URL 为 `ws://127.0.0.1:5443/events`，成功握手返回
+`101` 和 `Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`。升级后连接保持打开，curl 五秒后超时属于预期；
+此命令仅验证握手，不验证 WebSocket 帧收发。
+
+```bash
+curl --http1.1 --include --no-buffer --max-time 5 \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  'http://127.0.0.1:5443/events'
+```
+
+`502` 表示 daemon 无法完成上游请求，应查看日志中的 DNS、TCP 或 TLS 错误。
 
 查看运行状态或调试日志：
 

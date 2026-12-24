@@ -113,6 +113,7 @@ hostname  = "ssh-config-alias"                  # 必填，来自 ~/.ssh/config 
 direction = "local->remote" | "remote->local"   # 必填
 local     = "port" | "host:port" | "URL" | "socks5"  # 必填，本机这一侧的地址
 remote    = "port" | "host:port" | "URL"        # 必填，远端这一侧的地址
+mode      = "tcp" | "http-gateway"              # 可选，默认 tcp
 ```
 
 `local` 和 `remote` 始终代表对应一侧的地址，与 `direction` 无关。`direction` 决定**谁监听**：
@@ -129,12 +130,46 @@ Endpoint 接受以下写法：
 - `"[::1]:3306"` → IPv6
 - `"https://api.internal/v1"` → `api.internal:443`（HTTP 默认端口为 80）
 
-对于 `remote->local`，本机会在每次收到远端连接时解析并连接 `local` 域名。URL 路径不属于 TCP 连接目标。HTTPS 保持端到端传输：daemon 不终止 TLS，也不改写 Host、SNI 或请求路径。
+对于 `remote->local`，本机会在每次收到远端连接时解析并连接 `local` 域名。URL 路径不属于 TCP 连接目标。默认 `tcp` 模式下，HTTPS 保持端到端传输：daemon 不终止 TLS，也不改写 Host、SNI 或请求路径。
+
+#### 选择转发模式
+
+| 需求 | 模式 |
+| --- | --- |
+| 转发 TCP，由客户端处理 TLS，包括 HTTPS/WSS、mTLS 或 HTTP/2 | 默认 `tcp`，省略 `mode` |
+| 由 daemon 为固定 HTTPS/WSS 服务处理 TLS 和上游 Host/SNI | `http-gateway`，客户端使用 HTTP/WS |
+
+TCP 模式端到端承载 HTTPS/WSS；gateway 模式接收 HTTP/WS，并使用 HTTPS/WSS 连接上游。仅写 `https://` endpoint 不会启用 gateway；
+在 TCP 模式下，它只提供目标域名和端口。
+
+使用 gateway 时，添加以下反向 channel：
+
+```toml
+[[channels]]
+name      = "https-gateway"
+hostname  = "edge-server"
+direction = "remote->local"
+remote    = "5443"
+local     = "https://api.internal.example"
+mode      = "http-gateway"
+```
+
+在 SSH 服务器上使用 `curl http://127.0.0.1:5443/v1`；
+WebSocket 客户端连接 `ws://127.0.0.1:5443/<实际的WebSocket路径>`。
+两者连接同一个 TLS 上游，`local = "api.internal.example:443"` 与 HTTPS URL 等效。
+
+Gateway 必须监听 loopback，SSH 服务器须使用 `GatewayPorts no` 或
+`clientspecified`。客户端到 loopback 监听的连接是明文，服务器与 daemon 之间由 SSH 加密。
+
+完整操作见[使用示例](docs/HowToUse.md#访问固定的-httpswss-服务)，
+配置语义与限制见[配置参考](docs/configuration.md#转发模式)。
 
 ### Web 状态页
 
 Web 状态页默认开启，启动时会打印 loopback URL。页面展示 channel 端点、健康
-状态、重试次数、最近错误和主机密钥处置命令。
+状态、重试次数、最近错误和主机密钥处置命令。HTTP Gateway 会显示模式标识、
+远端 HTTP 监听地址和本地 HTTPS 上游，**Open upstream** 使用 HTTPS 打开上游。
+页面中的健康状态表示 SSH 通道状态，不代表上游 HTTP 服务的可用性。
 
 **Open local** 会打开 channel 的本地端点。设置 `[web].enabled = false` 可关闭
 状态页；其他选项见[配置参考](docs/configuration.md)。

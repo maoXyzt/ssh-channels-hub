@@ -66,9 +66,33 @@ curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
   'https://api.internal.example/v1/models'
 ```
 
-The URL scheme in `local` selects the default destination port; it does not
-make the daemon terminate TLS or convert HTTP to HTTPS. See
-[Testing Channel Connections](./testing.md#domain-based-remote-forwards).
+In the default TCP mode, the URL scheme in `local` selects the default
+destination port; it does not make the daemon terminate TLS or convert HTTP to
+HTTPS. See [Testing Channel Connections](./testing.md#domain-based-remote-forwards).
+
+### `502 HTTP gateway upstream request failed`
+
+In `http-gateway` mode, the daemon could not complete the request to the
+configured HTTPS gateway. Run with `start --debug` and check the logged DNS,
+connection, or TLS error. The daemon machine must be able to resolve and reach
+the gateway and trust its certificate. Use `http://127.0.0.1:<port>/...` on the
+remote client, not an HTTPS loopback URL.
+
+For a WebSocket endpoint, check the gateway handshake from the SSH server
+(replace `/events` with the service's WebSocket path):
+
+```bash
+curl --http1.1 --include --no-buffer --max-time 5 \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  'http://127.0.0.1:5443/events'
+```
+
+The WebSocket URL is `ws://127.0.0.1:5443/events`. Expect `101 Switching Protocols`
+and `Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`. Curl may time out after
+five seconds because the upgraded connection stays open; this checks the handshake,
+not WebSocket frame exchange. Add any authentication required by the service.
 
 ### Debug logs
 
@@ -137,8 +161,28 @@ curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
   'https://api.internal.example/v1/models'
 ```
 
-`local` 中的 URL scheme 只用于选择默认目标端口；daemon 不会终止 TLS，也不会
-把 HTTP 转成 HTTPS。完整测试步骤见[测试 Channel 连接](./testing.md#基于域名的反向中转)。
+默认 TCP 模式下，`local` 中的 URL scheme 只用于选择默认目标端口；daemon 不会
+终止 TLS，也不会把 HTTP 转成 HTTPS。完整测试步骤见[测试 Channel 连接](./testing.md#基于域名的反向中转)。
+
+### `502 HTTP gateway upstream request failed`
+
+在 `http-gateway` 模式下，daemon 无法完成到所配置 HTTPS gateway 的请求。使用
+`start --debug` 查看日志中的 DNS、连接或 TLS 错误。daemon 所在机器必须能够解析
+并访问 gateway，且信任其证书。远端客户端应使用 `http://127.0.0.1:<port>/...`，
+而不是 HTTPS loopback URL。
+
+WebSocket endpoint 应从 SSH 服务器使用下面的命令检查；将 `/events` 替换为实际路径，
+并补充服务需要的认证。客户端 URL 为 `ws://127.0.0.1:5443/events`，成功握手返回
+`101` 和 `Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=`。升级后连接保持打开，curl 五秒后超时属于预期；
+此命令仅验证握手，不验证 WebSocket 帧收发。
+
+```bash
+curl --http1.1 --include --no-buffer --max-time 5 \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  'http://127.0.0.1:5443/events'
+```
 
 ### 调试日志
 
