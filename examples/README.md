@@ -1,0 +1,178 @@
+# Configuration examples
+
+[中文](README-zh.md) · [Configuration reference](../docs/configuration.md) · [Troubleshooting](../docs/troubleshooting.md)
+
+**Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes checks and notes on OpenSSH equivalents.
+
+## 1. Choose a configuration
+
+| Goal | File | Where to test |
+|---|---|---|
+| Connect to PostgreSQL on the server | [local-forward.toml](local-forward.toml) | Local |
+| Reach a local development site from the server | [remote-forward.toml](remote-forward.toml) | Server |
+| Reach multiple destinations without a separate proxy | [reverse-socks5.toml](reverse-socks5.toml) | Server |
+| Reuse a local HTTP proxy | [forward-existing-proxy.toml](forward-existing-proxy.toml) | Server |
+| Keep HTTPS/WSS end to end | [https-passthrough.toml](https-passthrough.toml) | Server |
+| Use HTTP/WS to reach an HTTPS/WSS service | [http-gateway.toml](http-gateway.toml) | Server |
+| Reach a private website via a bastion | [proxy-jump.toml](proxy-jump.toml) | Local |
+| Share a tunnel with trusted devices | [lan-sharing.toml](lan-sharing.toml) | LAN device |
+| Manage three tunnels across two servers | [multiple-channels.toml](multiple-channels.toml) | Local and server |
+| Tune retry delays | [reconnection.toml](reconnection.toml) | Local |
+
+## 2. Run your first tunnel
+
+Let the server read a test message from your machine. [Install the CLI](../README.md#quickstart). The commands below use a POSIX shell.
+
+**Set up SSH.** Define an alias in your local `~/.ssh/config`. Replace the placeholders and verify the server fingerprint and its entry in `known_hosts`.
+
+```sshconfig
+Host my-server
+    HostName ssh.example.com
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+```
+
+**Local terminal A.** Use an existing site on `127.0.0.1:3000` or run this Python 3 server in a temporary directory containing only a test message. Leave it running.
+
+```sh
+site=$(mktemp -d)
+printf 'Tunnel OK\n' > "$site/index.html"
+python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
+```
+
+**Local terminal B.** Choose one copy command based on where you saved the example. Check that `my-tunnel.toml` does not already exist in the current directory.
+
+- From the repository root, run `cp examples/remote-forward.toml my-tunnel.toml`.
+- If you downloaded the file into the current directory, run `cp remote-forward.toml my-tunnel.toml`.
+
+Adjust the SSH alias and ports in the copy, then validate and start it. Keep the foreground process running.
+
+```sh
+ssh-channels-hub validate my-tunnel.toml
+ssh-channels-hub start -c my-tunnel.toml
+```
+
+**Server terminal.** Run this on `my-server`. Expect `Tunnel OK` or the contents of your existing site.
+
+```sh
+curl http://127.0.0.1:18080/
+```
+
+**Stop after testing.** Press Ctrl+C in terminal B, then stop the temporary site in terminal A. For another example, change the filename in the copy command and use the corresponding check below.
+
+## 3. Forward a fixed port
+
+### Connect to a remote database
+
+`psql → 127.0.0.1:15432 → SSH → my-server:5432`
+
+`local-forward.toml` assumes PostgreSQL listens on the server’s loopback interface. Substitute your database user and run `psql -h 127.0.0.1 -p 15432 -U postgres` locally. PostgreSQL still authenticates the user.
+
+### Reach a local website from the server
+
+`my-server:18080 → SSH → 127.0.0.1:3000`
+
+The `remote-forward.toml` example in section 2 exposes one site. Change `local` to match your development server. The `remote` port is the one you use on the SSH server.
+
+## 4. Use the local network from the server
+
+Use a trusted server and keep the listener on loopback. Other server users who can reach the proxy port may gain access to private resources reachable from your machine. Check that sshd does not force wildcard binds with `GatewayPorts yes`.
+
+### Built-in SOCKS5
+
+`my-server:1080 → SSH → SSH Channels Hub → example.com:443`
+
+`reverse-socks5.toml` uses `local = "socks5"` without a separate proxy. It supports unauthenticated TCP CONNECT only. Run these commands on the server. Use `socks5h` for DNS on the machine running the hub or `socks5` for curl to resolve names on the server.
+
+```sh
+curl --proxy socks5h://127.0.0.1:1080 https://example.com
+git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lang/rust.git HEAD
+```
+
+For server applications that honor `ALL_PROXY`, use a subshell to limit the setting to one session.
+
+```sh
+(
+  export ALL_PROXY=socks5h://127.0.0.1:1080
+  curl https://example.com
+)
+```
+
+### Reuse an existing HTTP proxy
+
+`my-server:17890 → SSH → 127.0.0.1:7890 → example.com:443`
+
+Choose `forward-existing-proxy.toml` to keep using your proxy’s routing rules. Set `local` to its HTTP or mixed port. Run `curl -x http://127.0.0.1:17890 https://example.com` on the server.
+
+## 5. Reach a fixed HTTPS service
+
+Both examples resolve `api.internal.example` on the local machine. Replace the hostname throughout the configuration and commands, and use a valid request path. Choose based on which side handles TLS.
+
+### HTTPS passthrough
+
+`my-server:18443 → SSH → api.internal.example:443`
+
+With `https-passthrough.toml` the server-side client verifies the certificate. Use it for mTLS, HTTP/2 or end-to-end TLS. On the server, `--connect-to` redirects the connection while preserving the original hostname for TLS SNI and HTTP Host.
+
+```sh
+curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
+```
+
+### HTTP Gateway
+
+`my-server:5443 (HTTP/WS) → SSH → SSH Channels Hub → api.internal.example:443 (HTTPS/WSS)`
+
+`http-gateway.toml` explicitly enables `mode = "http-gateway"`. The hub verifies the upstream certificate and sets Host and SNI. The server application sends plaintext to the loopback port. Use a trusted server with `GatewayPorts no` or `clientspecified`. Run `curl http://127.0.0.1:5443/health` on the server.
+
+## 6. Bastions and LAN access
+
+### ProxyJump
+
+`127.0.0.1:18080 → bastion → private-server:80`
+
+For `proxy-jump.toml`, define both aliases in your local `~/.ssh/config`. Use an unencrypted private key for the bastion and verify both host keys in advance. After startup, run `curl http://127.0.0.1:18080` locally.
+
+```sshconfig
+Host bastion
+    HostName bastion.example.com
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+
+Host private-server
+    HostName web.internal.example
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+    ProxyJump bastion
+```
+
+### LAN sharing
+
+`LAN → 192.168.1.10:18080 → SSH → my-server:80`
+
+Replace the local LAN IP in `lan-sharing.toml` and the check command. Restrict access with a firewall first, then run `curl http://192.168.1.10:18080` on a trusted device. SSH does not encrypt HTTP between the LAN device and your machine.
+
+## 7. Manage multiple tunnels
+
+### Multiple servers and channels
+
+In `multiple-channels.toml` the first two channels share one SSH session to `my-server`. The third uses a separate session to `other-server`. Define both aliases and start the local site from section 2.
+
+| Route | Run on | Command |
+|---|---|---|
+| `18080 → my-server:80` | Local | `curl http://127.0.0.1:18080` |
+| `my-server:13000 → 3000` | `my-server` | `curl http://127.0.0.1:13000` |
+| `16379 → other-server:6379` | Local | `redis-cli -p 16379 PING` |
+
+### Reconnection
+
+`127.0.0.1:18080 → SSH → my-server:80`
+
+`reconnection.toml` sets a 2-second initial delay and a 20-second backoff cap. The outer recovery loop continues after five retries. After starting the copy named `my-tunnel.toml`, run `ssh-channels-hub status -c my-tunnel.toml --watch` in another local terminal. Check `curl http://127.0.0.1:18080` after connectivity returns.
+
+To combine examples, copy their `[[channels]]` blocks into one file. Keep names unique and avoid conflicting listeners. Put a single copy of each global section, `[reconnection]` and `[web]`, before the channels. They apply to the entire process.
+
+## 8. Safety and troubleshooting
+
+- Limit remote ports to trusted users. Check that sshd allows remote forwarding and verify the actual bind address, especially for unauthenticated proxies on shared servers.
+- `validate` checks configuration. After startup, check connectivity with `ssh-channels-hub status -c my-tunnel.toml`. If the listener port is busy, change it in both the configuration and the check command.
+- `test` probes local listeners only. For reverse forwarding, run the example check on the server. If SSH is connected but requests fail, check DNS and the service from the machine that dials the destination.

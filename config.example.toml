@@ -88,3 +88,13 @@ remote    = "127.0.0.1:80"
 # WebSocket client URL: ws://127.0.0.1:5443/<actual-websocket-path>
 # Mode selection and limitations: docs/configuration.md (Forwarding modes).
 # Complete setup examples: docs/HowToUse.md (Access a fixed HTTPS/WSS service).
+
+# Reverse SOCKS5 without a local proxy. Only use on a trusted server.
+# Test there: curl --proxy socks5h://127.0.0.1:1080 https://example.com
+# See examples/ for standalone configurations.
+# [[channels]]
+# name      = "reverse-socks5"
+# hostname  = "example-server"
+# direction = "remote->local"
+# local     = "socks5"
+# remote    = "127.0.0.1:1080"

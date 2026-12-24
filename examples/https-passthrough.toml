@@ -1,0 +1,17 @@
+# Reach an internal HTTPS service resolved by this machine.
+# Replace api.internal.example throughout. --connect-to preserves TLS SNI and Host.
+# The SSH server client verifies TLS. Use a service it trusts.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -R 127.0.0.1:18443:api.internal.example:443 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/https-passthrough.toml
+# Server: curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
+
+[[channels]]
+name      = "internal-api"
+hostname  = "my-server"
+direction = "remote->local"
+local     = "https://api.internal.example"
+remote    = "127.0.0.1:18443"

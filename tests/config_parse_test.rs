@@ -497,6 +497,41 @@ remote = "127.0.0.1:3306"
 }
 
 #[test]
+fn socks5_is_only_a_reverse_target() {
+  let mut config = parse(
+    r#"
+[[channels]]
+name = "proxy"
+hostname = "myserver"
+direction = "remote->local"
+remote = "1080"
+local = "socks5"
+"#,
+  );
+  assert_eq!(config.channels[0].local_listen_bind(), None);
+  assert!(
+    toml::to_string(&config.channels[0])
+      .unwrap()
+      .contains("\"socks5\"")
+  );
+  assert!(matches!(
+    config.build_channels().unwrap()[0].params,
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_port: 1080,
+      ..
+    }
+  ));
+  config.channels[0].direction = Direction::LocalToRemote;
+  assert!(
+    config
+      .build_channels()
+      .unwrap_err()
+      .to_string()
+      .contains("requires remote->local")
+  );
+}
+
+#[test]
 fn http_gateway_maps_to_a_reverse_forward() {
   let config = parse(
     r#"
@@ -559,6 +594,7 @@ fn http_gateway_rejects_unsafe_or_ambiguous_configuration() {
       "direction",
     ),
     ("remote->local", "5443", "http://gateway.internal", "HTTPS"),
+    ("remote->local", "5443", "socks5", "incompatible"),
     (
       "remote->local",
       "0.0.0.0:5443",
@@ -616,8 +652,11 @@ local = "8443"
 mode = "http-gateway"
 "#,
   );
-  assert_eq!(config.channels[0].local.host, "127.0.0.1");
-  assert_eq!(config.channels[0].local.port, 8443);
-  assert!(config.channels[0].local.scheme.is_none());
+  let ssh_channels_hub::config::LocalEndpoint::Tcp(local) = &config.channels[0].local else {
+    panic!("expected TCP endpoint")
+  };
+  assert_eq!(local.host, "127.0.0.1");
+  assert_eq!(local.port, 8443);
+  assert!(local.scheme.is_none());
   assert!(config.build_channels().is_ok());
 }

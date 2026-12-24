@@ -1,0 +1,16 @@
+# Let the server reach a local development site.
+# Start the development server on local port 3000 first.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -R 127.0.0.1:18080:127.0.0.1:3000 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/remote-forward.toml
+# Server: curl http://127.0.0.1:18080
+
+[[channels]]
+name      = "dev-site"
+hostname  = "my-server"
+direction = "remote->local"
+local     = "127.0.0.1:3000"
+remote    = "127.0.0.1:18080"

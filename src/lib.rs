@@ -5,6 +5,7 @@ pub mod host_check;
 pub mod http_gateway;
 pub mod port_check;
 pub mod service;
+mod socks5;
 pub mod ssh;
 pub mod ssh_config;
 pub mod ui;

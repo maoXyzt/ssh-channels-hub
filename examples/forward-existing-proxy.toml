@@ -1,0 +1,18 @@
+# Forward an existing local HTTP proxy to the server.
+# Set local to the HTTP or mixed port of your running proxy (e.g. Clash or Surge).
+# Other server users may reach this proxy. Keep the bind on loopback and
+# check that sshd does not force wildcard binds with GatewayPorts yes.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -R 127.0.0.1:17890:127.0.0.1:7890 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/forward-existing-proxy.toml
+# Server: curl -x http://127.0.0.1:17890 https://example.com
+
+[[channels]]
+name      = "existing-proxy"
+hostname  = "my-server"
+direction = "remote->local"
+local     = "127.0.0.1:7890"
+remote    = "127.0.0.1:17890"

@@ -240,6 +240,46 @@ impl Serialize for Endpoint {
   }
 }
 
+/// The local side of a tunnel. Only reverse forwards can negotiate a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalEndpoint {
+  Tcp(Endpoint),
+  Socks5,
+}
+
+/// Status and diagnostics show the TCP address. Serialization retains the
+/// configured URL scheme because it matters for gateway validation.
+impl std::fmt::Display for LocalEndpoint {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Socks5 => f.write_str("SOCKS5"),
+      Self::Tcp(e) if e.host.contains(':') => write!(f, "[{}]:{}", e.host, e.port),
+      Self::Tcp(e) => write!(f, "{}:{}", e.host, e.port),
+    }
+  }
+}
+
+impl<'de> Deserialize<'de> for LocalEndpoint {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    match value.trim() {
+      "socks5" => Ok(Self::Socks5),
+      address => Endpoint::parse(address)
+        .map(Self::Tcp)
+        .map_err(serde::de::Error::custom),
+    }
+  }
+}
+
+impl Serialize for LocalEndpoint {
+  fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+    match self {
+      Self::Socks5 => serializer.serialize_str("socks5"),
+      Self::Tcp(endpoint) => endpoint.serialize(serializer),
+    }
+  }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ChannelMode {
@@ -261,7 +301,7 @@ pub struct ConnectionConfig {
   /// SSH config Host alias (the `<alias>` in a `Host <alias>` block).
   pub hostname: String,
   pub direction: Direction,
-  pub local: Endpoint,
+  pub local: LocalEndpoint,
   pub remote: Endpoint,
   #[serde(default)]
   pub mode: ChannelMode,
@@ -310,6 +350,11 @@ pub enum ChannelTypeParams {
     local_port: u16,
     dest_host: String,
     dest_port: u16,
+  },
+  /// Remote dynamic forwarding with client-side SOCKS5 negotiation.
+  ReverseSocks5 {
+    remote_bind_host: String,
+    remote_bind_port: u16,
   },
   /// Remote port forwarding (ssh -R): server binds port, we connect to local and bridge.
   ForwardedTcpIp {
@@ -459,7 +504,14 @@ impl Default for ReconnectionConfig {
 }
 
 impl ConnectionConfig {
-  fn validate(&self) -> Result<()> {
+  /// Check channel semantics without reading SSH configuration or probing ports.
+  pub(crate) fn validate(&self) -> Result<()> {
+    if self.direction == Direction::LocalToRemote && self.local == LocalEndpoint::Socks5 {
+      return Err(AppError::Config(format!(
+        "Channel '{}': socks5 requires remote->local",
+        self.name
+      )));
+    }
     if self.mode != ChannelMode::HttpGateway {
       return Ok(());
     }
@@ -469,7 +521,13 @@ impl ConnectionConfig {
         self.name
       )));
     }
-    if self.local.scheme == Some(EndpointScheme::Http) {
+    let LocalEndpoint::Tcp(local) = &self.local else {
+      return Err(AppError::Config(format!(
+        "Channel '{}': socks5 is incompatible with http-gateway",
+        self.name
+      )));
+    };
+    if local.scheme == Some(EndpointScheme::Http) {
       return Err(AppError::Config(format!(
         "Channel '{}': mode \"http-gateway\" requires local to be an HTTPS gateway URL or host:port (TLS)",
         self.name
@@ -492,9 +550,13 @@ impl ConnectionConfig {
 
   /// `(host, port)` bound on this machine, or `None` when the bind happens on the server.
   pub fn local_listen_bind(&self) -> Option<(String, u16)> {
-    match self.direction {
-      Direction::LocalToRemote => Some((self.local.host.clone(), self.local.port)),
-      Direction::RemoteToLocal => None,
+    self.listener().map(|e| (e.host.clone(), e.port))
+  }
+
+  fn listener(&self) -> Option<&Endpoint> {
+    match (&self.local, self.direction) {
+      (LocalEndpoint::Tcp(endpoint), Direction::LocalToRemote) => Some(endpoint),
+      _ => None,
     }
   }
 }
@@ -556,22 +618,20 @@ impl AppConfig {
   }
 
   /// Reject local listeners that the operating system cannot bind together.
-  pub(crate) fn validate_local_listeners(&self) -> Result<()> {
+  pub fn validate_local_listeners(&self) -> Result<()> {
     // ponytail: O(n²) startup validation; use indexed bind keys if channel counts become large.
     for (index, left) in self.channels.iter().enumerate() {
-      if left.direction != Direction::LocalToRemote {
-        continue;
-      }
+      let Some(a) = left.listener() else { continue };
 
       for right in &self.channels[index + 1..] {
-        if right.direction == Direction::LocalToRemote
-          && left.local.port != 0
-          && left.local.port == right.local.port
-          && listen_hosts_conflict(&left.local.host, &right.local.host)
+        if let Some(b) = right.listener()
+          && a.port != 0
+          && a.port == b.port
+          && listen_hosts_conflict(&a.host, &b.host)
         {
           return Err(AppError::Config(format!(
             "local listener conflict on port {}: channel '{}' ({}) conflicts with channel '{}' ({})",
-            left.local.port, left.name, left.local.host, right.name, right.local.host
+            a.port, left.name, a.host, right.name, b.host
           )));
         }
       }
@@ -588,19 +648,18 @@ impl AppConfig {
     }
 
     let conflicts = |port| {
-      self.channels.iter().find(|channel| {
-        port != 0
-          && channel.direction == Direction::LocalToRemote
-          && channel.local.port == port
-          && listen_hosts_conflict(WEB_HOST, &channel.local.host)
+      self.channels.iter().find_map(|channel| {
+        let local = channel.listener()?;
+        (port != 0 && local.port == port && listen_hosts_conflict(WEB_HOST, &local.host))
+          .then_some(channel)
       })
     };
 
     if self.web.strict {
       if let Some(channel) = conflicts(self.web.port) {
         return Err(AppError::Config(format!(
-          "Web listener {}:{} conflicts with channel '{}' ({}:{})",
-          WEB_HOST, self.web.port, channel.name, channel.local.host, channel.local.port
+          "Web listener {}:{} conflicts with channel '{}' ({})",
+          WEB_HOST, self.web.port, channel.name, channel.local
         )));
       }
       return Ok(Some(self.web.port));
@@ -697,20 +756,26 @@ impl AppConfig {
       let proxy_jumps =
         resolve_jump_chain(&conn.hostname, entry_to_resolve, &by_alias, &default_keys)?;
 
-      let params = match conn.direction {
-        Direction::LocalToRemote => ChannelTypeParams::DirectTcpIp {
-          listen_host: conn.local.host.clone(),
-          local_port: conn.local.port,
+      let params = match (conn.direction, &conn.local) {
+        (_, LocalEndpoint::Socks5) => ChannelTypeParams::ReverseSocks5 {
+          remote_bind_host: conn.remote.host.clone(),
+          remote_bind_port: conn.remote.port,
+        },
+        (Direction::LocalToRemote, LocalEndpoint::Tcp(local)) => ChannelTypeParams::DirectTcpIp {
+          listen_host: local.host.clone(),
+          local_port: local.port,
           dest_host: conn.remote.host.clone(),
           dest_port: conn.remote.port,
         },
-        Direction::RemoteToLocal => ChannelTypeParams::ForwardedTcpIp {
-          remote_bind_host: conn.remote.host.clone(),
-          remote_bind_port: conn.remote.port,
-          local_connect_host: conn.local.host.clone(),
-          local_connect_port: conn.local.port,
-          mode: conn.mode,
-        },
+        (Direction::RemoteToLocal, LocalEndpoint::Tcp(local)) => {
+          ChannelTypeParams::ForwardedTcpIp {
+            remote_bind_host: conn.remote.host.clone(),
+            remote_bind_port: conn.remote.port,
+            local_connect_host: local.host.clone(),
+            local_connect_port: local.port,
+            mode: conn.mode,
+          }
+        }
       };
 
       channels.push(ChannelConfig {
@@ -745,6 +810,12 @@ impl AppConfig {
       out.push_str("# direction: \"local->remote\" (ssh -L) or \"remote->local\" (ssh -R).\n");
       out.push_str(
         "# local / remote: \"host:port\" (host defaults to 127.0.0.1) or HTTP/HTTPS URL.\n\n",
+      );
+      out.push_str(
+        "# For remote->local, local = \"socks5\" enables an unauthenticated TCP proxy.\n",
+      );
+      out.push_str(
+        "# Bind remote to loopback on a trusted server. See examples/reverse-socks5.toml.\n\n",
       );
       for entry in entries {
         let target = entry.hostname.as_deref().unwrap_or("?");
@@ -1051,6 +1122,39 @@ fn resolve_auth(
 mod tests {
   use super::*;
 
+  #[test]
+  fn local_endpoint_display_and_config_round_trip() {
+    #[derive(Serialize, Deserialize)]
+    struct Config {
+      local: LocalEndpoint,
+    }
+
+    for (input, display, serialized) in [
+      (
+        "http://api.example",
+        "api.example:80",
+        "http://api.example:80",
+      ),
+      (
+        "https://api.example:8443/v1",
+        "api.example:8443",
+        "https://api.example:8443",
+      ),
+      ("https://[::1]", "[::1]:443", "https://[::1]:443"),
+      ("[::1]:8080", "[::1]:8080", "[::1]:8080"),
+      ("socks5", "SOCKS5", "socks5"),
+    ] {
+      let config: Config = toml::from_str(&format!("local = {input:?}")).unwrap();
+      assert_eq!(config.local.to_string(), display);
+      let encoded = toml::to_string(&config).unwrap();
+      assert_eq!(encoded.trim(), format!("local = {serialized:?}"));
+      assert_eq!(
+        toml::from_str::<Config>(&encoded).unwrap().local,
+        config.local
+      );
+    }
+  }
+
   #[cfg(unix)]
   #[test]
   fn unix_config_dir_uses_absolute_xdg_path_or_home_fallback() {
@@ -1110,11 +1214,11 @@ strict = true
       name: name.into(),
       hostname: "server".into(),
       direction,
-      local: Endpoint {
+      local: LocalEndpoint::Tcp(Endpoint {
         host: host.into(),
         port,
         scheme: None,
-      },
+      }),
       remote: Endpoint {
         host: "127.0.0.1".into(),
         port: 80,

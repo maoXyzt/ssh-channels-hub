@@ -458,6 +458,11 @@ mod tests {
   }
 
   #[test]
+  fn socks5_has_no_http_link() {
+    assert_eq!(local_url("SOCKS5"), None);
+  }
+
+  #[test]
   fn renders_gateway_protocol_topology_and_tls_link() {
     let page = render(
       &ServiceStatus {

@@ -1,0 +1,17 @@
+# Use this machine’s network from the server without a separate proxy.
+# No proxy authentication. Keep the listener on loopback on a trusted server.
+# Check that sshd does not force wildcard binds with GatewayPorts yes.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -R 127.0.0.1:1080 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/reverse-socks5.toml
+# Server: curl --proxy socks5h://127.0.0.1:1080 https://example.com
+
+[[channels]]
+name      = "reverse-socks5"
+hostname  = "my-server"
+direction = "remote->local"
+local     = "socks5"
+remote    = "127.0.0.1:1080"

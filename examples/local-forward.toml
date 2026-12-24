@@ -1,0 +1,16 @@
+# Connect to PostgreSQL on the server from this machine.
+# Set the remote port to the database port.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -L 127.0.0.1:15432:127.0.0.1:5432 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/local-forward.toml
+# Local: psql -h 127.0.0.1 -p 15432 -U postgres
+
+[[channels]]
+name      = "postgres"
+hostname  = "my-server"
+direction = "local->remote"
+local     = "127.0.0.1:15432"
+remote    = "127.0.0.1:5432"
