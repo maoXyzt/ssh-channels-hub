@@ -502,7 +502,14 @@ impl Default for ReconnectionConfig {
 }
 
 impl ConnectionConfig {
-  fn validate(&self) -> Result<()> {
+  /// Check channel semantics without reading SSH configuration or probing ports.
+  pub(crate) fn validate(&self) -> Result<()> {
+    if self.direction == Direction::LocalToRemote && self.local == LocalEndpoint::Socks5 {
+      return Err(AppError::Config(format!(
+        "Channel '{}': socks5 requires remote->local",
+        self.name
+      )));
+    }
     if self.mode != ChannelMode::HttpGateway {
       return Ok(());
     }
@@ -748,13 +755,7 @@ impl AppConfig {
         resolve_jump_chain(&conn.hostname, entry_to_resolve, &by_alias, &default_keys)?;
 
       let params = match (conn.direction, &conn.local) {
-        (Direction::LocalToRemote, LocalEndpoint::Socks5) => {
-          return Err(AppError::Config(format!(
-            "Channel '{}': socks5 requires remote->local",
-            conn.name
-          )));
-        }
-        (Direction::RemoteToLocal, LocalEndpoint::Socks5) => ChannelTypeParams::ReverseSocks5 {
+        (_, LocalEndpoint::Socks5) => ChannelTypeParams::ReverseSocks5 {
           remote_bind_host: conn.remote.host.clone(),
           remote_bind_port: conn.remote.port,
         },

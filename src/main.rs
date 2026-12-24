@@ -1038,6 +1038,11 @@ async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
     return Ok(());
   }
 
+  // Validate before skipping channels without a local listener.
+  for conn in &config.channels {
+    conn.validate()?;
+  }
+
   let total = config.channels.len();
   ui::kv("Channels", total);
   println!();
