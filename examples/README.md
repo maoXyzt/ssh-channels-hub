@@ -21,7 +21,7 @@
 
 ## 2. Run your first tunnel
 
-Let the server read a test message from your machine. [Install the CLI](../README.md#quickstart) and run these POSIX shell commands from the repository root. If you downloaded an individual example, adjust the source path.
+Let the server read a test message from your machine. [Install the CLI](../README.md#quickstart). The commands below use a POSIX shell.
 
 **Set up SSH.** Define an alias in your local `~/.ssh/config`. Replace the placeholders and verify the server fingerprint and its entry in `known_hosts`.
 
@@ -40,10 +40,14 @@ printf 'Tunnel OK\n' > "$site/index.html"
 python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
 ```
 
-**Local terminal B.** Copy the example to a new file. Edit the copy if your alias or ports differ, then validate and start it. Keep the foreground process running.
+**Local terminal B.** Choose one copy command based on where you saved the example. Check that `my-tunnel.toml` does not already exist in the current directory.
+
+- From the repository root, run `cp examples/remote-forward.toml my-tunnel.toml`.
+- If you downloaded the file into the current directory, run `cp remote-forward.toml my-tunnel.toml`.
+
+Adjust the SSH alias and ports in the copy, then validate and start it. Keep the foreground process running.
 
 ```sh
-cp examples/remote-forward.toml my-tunnel.toml
 ssh-channels-hub validate my-tunnel.toml
 ssh-channels-hub start -c my-tunnel.toml
 ```

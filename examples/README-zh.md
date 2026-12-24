@@ -40,10 +40,14 @@ printf 'Tunnel OK\n' > "$site/index.html"
 python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
 ```
 
-**本机终端 B。** 将示例复制到新文件。若使用其他主机别名或端口，先修改副本，再校验并启动。保持前台进程运行。
+**本机终端 B。** 根据文件位置选择一条复制命令。请先确认当前目录没有同名的 `my-tunnel.toml`。
+
+- 在仓库根目录运行 `cp examples/remote-forward.toml my-tunnel.toml`
+- 若已单独下载示例到当前目录，运行 `cp remote-forward.toml my-tunnel.toml`
+
+按实际情况修改副本中的主机别名和端口，再校验并启动。保持前台进程运行。
 
 ```sh
-cp examples/remote-forward.toml my-tunnel.toml
 ssh-channels-hub validate my-tunnel.toml
 ssh-channels-hub start -c my-tunnel.toml
 ```
