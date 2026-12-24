@@ -4,6 +4,7 @@ pub mod error;
 pub mod host_check;
 pub mod http_gateway;
 pub mod port_check;
+mod proxy;
 pub mod service;
 mod socks5;
 pub mod ssh;

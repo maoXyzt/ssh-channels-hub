@@ -71,19 +71,19 @@ strict = false
 | `name` | string | yes | Unique channel name |
 | `hostname` | string | yes | `Host <alias>` from SSH config |
 | `direction` | string | yes | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
-| `local` | string | yes | Endpoint on this machine or `socks5` for reverse forwarding |
+| `local` | string | conditional | Local address, required only for `tcp` and `http-gateway` |
 | `remote` | string | yes | Endpoint on the SSH-server side |
-| `mode` | string | no | `"tcp"` (default) or `"http-gateway"` |
+| `mode` | string | no | `"tcp"` (default), `"http-gateway"`, `"socks5"`, `"http"`, `"mixed"` |
 
 The meanings are fixed: `local` always means this machine and `remote` always
 means the SSH-server side. `direction` determines which endpoint listens:
 
 - `local->remote`: this machine listens on `local`; each connection opens a TCP
   connection to `remote` from the server.
-- `remote->local`: the server listens on `remote`; each connection is bridged
-  to `local` on this machine.
+- `remote->local`: the server listens on `remote`. This machine connects to the
+  configured `local` address or the destination requested by the proxy client.
 
-For `remote->local`, set `local = "socks5"` and `remote = "127.0.0.1:1080"` to let the server use this machine’s network without a separate proxy. Run `curl --proxy socks5h://127.0.0.1:1080 https://example.com` on the server. Only unauthenticated TCP CONNECT is supported. Use a trusted server and keep the listener on loopback. [Examples](../examples/README.md)
+When migrating an existing SOCKS5 channel, replace `local = "socks5"` with `mode = "socks5"`. If the channel already has `mode = "tcp"`, edit that line and remove `local`. Keep `remote` unchanged.
 
 Both endpoints accept these forms:
 
@@ -106,6 +106,20 @@ SNI, or request paths. The remote client remains responsible for its URL,
 DNS/hostname mapping, and certificate verification.
 
 ##### Forwarding modes
+
+**Built-in proxies.** Use `direction = "remote->local"` and omit `local`. The hub rejects a fixed local address in these modes.
+
+| Mode | Server-side proxy URL in the example | Supported traffic |
+| --- | --- | --- |
+| [`http`](../examples/reverse-http.toml) | `http://127.0.0.1:8080` | HTTP/1.1 requests with an absolute URL and TCP tunnels via CONNECT |
+| [`socks5`](../examples/reverse-socks5.toml) | `socks5h://127.0.0.1:1080` | SOCKS5 TCP CONNECT only, no BIND or UDP ASSOCIATE |
+| [`mixed`](../examples/reverse-mixed.toml) | `http://127.0.0.1:7890` or `socks5h://127.0.0.1:7890` | Both protocols, detected per connection |
+
+The hub resolves destination names sent in HTTP URLs, CONNECT targets or SOCKS5 requests. With curl, `socks5h://` sends the name to the hub and `socks5://` resolves it on the SSH server. HTTPS through CONNECT keeps TLS between the client and the destination.
+
+These proxies do not authenticate clients. Use a trusted server, bind `remote` to loopback and check that sshd does not force wildcard binds with `GatewayPorts yes`. Other users on the server may still reach the proxy. See [client examples](../examples/README.md#http--mixed).
+
+**Fixed destinations.** Both modes below require `local`.
 
 `mode` defaults to `tcp`. Use `http-gateway` when remote clients should access
 one fixed HTTPS/WSS service through HTTP/WS and the daemon should handle
@@ -602,16 +616,16 @@ strict = false
 | `name` | string | ✅ | channel 唯一标识 |
 | `hostname` | string | ✅ | SSH config 中的 `Host <alias>` 别名 |
 | `direction` | string | ✅ | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
-| `local` | string | ✅ | 本机地址或反向代理模式 `socks5` |
+| `local` | string | 按模式 | 本机地址，仅 `tcp` 和 `http-gateway` 必填 |
 | `remote` | string | ✅ | 远端这一侧的地址 |
-| `mode` | string | 可选 | `"tcp"`（默认）或 `"http-gateway"` |
+| `mode` | string | 可选 | `"tcp"`（默认）、`"http-gateway"`、`"socks5"`、`"http"`、`"mixed"` |
 
 **字段语义恒定**:`local` 永远表示本机这一侧、`remote` 永远表示 SSH 服务器这一侧 —— 与 `direction` 无关。变动的只是「谁监听 / 谁连接」:
 
 - `direction = "local->remote"`:本机监听 `local`，新连接通过隧道在服务器端打开到 `remote` 的 TCP。流量方向 `本机 local → 服务器 → 远端 remote`。
-- `direction = "remote->local"`:服务器在 `remote` 绑定监听，收到连接后桥接到本机 `local`。流量方向 `远端 remote → 服务器 → 本机 local`。
+- `direction = "remote->local"`:服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
 
-在 `remote->local` 下设置 `local = "socks5"` 和 `remote = "127.0.0.1:1080"`，远端即可通过本机网络访问外部资源，无需另装代理。在远端运行 `curl --proxy socks5h://127.0.0.1:1080 https://example.com` 验证。仅支持无认证的 TCP CONNECT，请使用可信服务器并保留回环监听。 [配置示例](../examples/README-zh.md)
+迁移已有 SOCKS5 通道时，将 `local = "socks5"` 替换为 `mode = "socks5"`。如果已有 `mode = "tcp"`，直接修改该行并删除 `local`，保留原来的 `remote`。
 
 **Endpoint 格式**(`local` / `remote` 都按这个解析):
 
@@ -632,6 +646,20 @@ daemon 不终止 TLS，也不改写 Host、SNI 或请求路径；远端客户端
 域名映射和证书校验。
 
 ##### 转发模式
+
+**内置代理**仅支持 `direction = "remote->local"`，必须省略 `local`。同时指定固定本机地址会导致配置校验失败。
+
+| 模式 | 示例中的远端代理地址 | 支持的流量 |
+| --- | --- | --- |
+| [`http`](../examples/reverse-http.toml) | `http://127.0.0.1:8080` | 使用完整 URL 的 HTTP/1.1 请求，以及通过 CONNECT 建立的 TCP 隧道 |
+| [`socks5`](../examples/reverse-socks5.toml) | `socks5h://127.0.0.1:1080` | 仅 SOCKS5 TCP CONNECT，不支持 BIND 和 UDP ASSOCIATE |
+| [`mixed`](../examples/reverse-mixed.toml) | `http://127.0.0.1:7890` 或 `socks5h://127.0.0.1:7890` | 共用一个端口，按连接识别协议 |
+
+客户端通过 HTTP URL、CONNECT 或 SOCKS5 发送目标域名时，由运行 Hub 的本机解析。远端使用 curl 时，`socks5h://` 将域名交给本机解析，`socks5://` 则由 SSH 服务器解析。通过 CONNECT 访问 HTTPS 时，客户端与目标服务之间保持端到端 TLS。
+
+内置代理不验证客户端身份。请使用可信服务器，将 `remote` 绑定到回环地址，并确认 sshd 没有通过 `GatewayPorts yes` 强制监听所有网卡。同一服务器上的其他用户仍可能访问代理。参见[客户端用法](../examples/README-zh.md#http--mixed)。
+
+**固定目标**的两种模式均要求填写 `local`。
 
 `mode` 默认为 `tcp`。当远端客户端需要通过 HTTP/WS 访问固定的 HTTPS/WSS 服务，
 并由 daemon 处理上游 TLS 和 Host/SNI 时，使用 `http-gateway`。

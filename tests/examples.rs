@@ -27,11 +27,14 @@ fn standalone_examples_resolve_with_fixture_hosts() {
           mode: ChannelMode::Tcp,
           ..
         } => "remote",
-        ReverseSocks5 { .. } => "socks5",
+        ReverseProxy { mode, .. } => mode.label(),
+        _ => panic!("unexpected fixed mode"),
       })
       .collect::<Vec<_>>();
     let expected = match path.file_stem().unwrap().to_str().unwrap() {
-      "reverse-socks5" => vec!["socks5"],
+      "reverse-http" => vec!["HTTP"],
+      "reverse-mixed" => vec!["Mixed (SOCKS5/HTTP)"],
+      "reverse-socks5" => vec!["SOCKS5"],
       "http-gateway" => vec!["gateway"],
       "remote-forward" | "forward-existing-proxy" | "https-passthrough" => vec!["remote"],
       "multiple-channels" => vec!["local", "remote", "local"],

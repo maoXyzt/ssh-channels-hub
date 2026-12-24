@@ -4,6 +4,7 @@ mod error;
 mod host_check;
 mod http_gateway;
 mod port_check;
+mod proxy;
 mod service;
 mod socks5;
 mod ssh;
@@ -689,7 +690,11 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
           hostname: c.hostname.clone(),
           direction: c.direction,
           mode: c.mode,
-          local: c.local.to_string(),
+          local: c
+            .local
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| c.mode.label().into()),
           remote: format!("{}:{}", c.remote.host, c.remote.port),
           health: service::ChannelHealth::Stopped,
         })

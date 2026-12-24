@@ -99,7 +99,7 @@ ssh-channels-hub start          # Ctrl+C 退出
 | 我想做什么 | 配置示例 |
 |---|---|
 | 在一端访问另一端的固定端口 | [本机访问数据库](examples/local-forward.toml) · [远端访问本机网站](examples/remote-forward.toml) |
-| 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
+| 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
 | 让远端访问固定的 HTTPS 服务 | [客户端处理 TLS](examples/https-passthrough.toml) · [本机网关处理 TLS](examples/http-gateway.toml) |
 | 经跳板机连接或与其他设备共享 | [ProxyJump](examples/proxy-jump.toml) · [局域网共享](examples/lan-sharing.toml) |
 | 长期管理隧道 | [多通道](examples/multiple-channels.toml) · [重连策略](examples/reconnection.toml) |
@@ -123,17 +123,17 @@ ssh-channels-hub start          # Ctrl+C 退出
 name      = "string"                            # 必填，唯一标识
 hostname  = "ssh-config-alias"                  # 必填，来自 ~/.ssh/config 的 alias
 direction = "local->remote" | "remote->local"   # 必填
-local     = "port" | "host:port" | "URL" | "socks5"  # 必填，本机这一侧的地址
+local     = "port" | "host:port" | "URL"  # tcp 和 http-gateway 必填
 remote    = "port" | "host:port" | "URL"        # 必填，远端这一侧的地址
-mode      = "tcp" | "http-gateway"              # 可选，默认 tcp
+mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # 可选，默认 tcp
 ```
 
 `local` 和 `remote` 始终代表对应一侧的地址，与 `direction` 无关。`direction` 决定**谁监听**：
 
 - **`local->remote`**（≈ `ssh -L`）：本机监听 `local`，新连接由服务器转发到 `remote`。
-- **`remote->local`**（≈ `ssh -R`）：服务器监听 `remote`，流量经隧道桥接到本机的 `local`。
+- **`remote->local`**（≈ `ssh -R`）：服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
 
-反向转发还支持 `local = "socks5"`，由远端应用按连接指定目标。仅支持无认证的 TCP CONNECT，请在可信服务器上使用回环监听，并保留默认 `tcp` 模式。
+在 `remote->local` 下使用内置代理时，省略 `local`，将 `mode` 设为 `socks5`（TCP CONNECT）、`http`（HTTP/1.1 和 HTTPS CONNECT）或 `mixed`（同一端口支持两种协议）。旧配置请将 `local = "socks5"` 替换为 `mode = "socks5"`。代理无认证，请在可信服务器上使用回环监听。参见[远端环境变量及 Git、pip、npm 用法](examples/README-zh.md#http--mixed)。
 
 Endpoint 接受以下写法：
 

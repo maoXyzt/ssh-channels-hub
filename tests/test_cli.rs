@@ -4,9 +4,9 @@ use std::{fs, process::Command};
 fn test_validates_channels_before_skipping_remote_listeners() {
   let path = std::env::temp_dir().join(format!("sch-test-cli-{}.toml", std::process::id()));
   for (direction, mode, expected) in [
-    ("local->remote", "tcp", Some("requires remote->local")),
-    ("remote->local", "http-gateway", Some("incompatible")),
-    ("remote->local", "tcp", None),
+    ("local->remote", "socks5", Some("requires remote->local")),
+    ("remote->local", "http-gateway", Some("requires local")),
+    ("remote->local", "mixed", None),
   ] {
     fs::write(
       &path,
@@ -18,7 +18,6 @@ name = "proxy"
 hostname = "fixture"
 direction = "{direction}"
 mode = "{mode}"
-local = "socks5"
 remote = "1080"
 "#
       ),

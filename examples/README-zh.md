@@ -2,7 +2,7 @@
 
 [English](README.md) · [配置参考](../docs/configuration.md) · [故障排查](../docs/troubleshooting.md)
 
-**本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令和对应的 OpenSSH 用法。
+**本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令，有等效 OpenSSH 命令时也会列出。
 
 ## 1. 快速选择
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | 本机连接远端 PostgreSQL | [local-forward.toml](local-forward.toml) | 本机 |
 | 远端访问本机开发站点 | [remote-forward.toml](remote-forward.toml) | 远端 |
-| 远端通过本机网络访问多个目标，无需额外代理 | [reverse-socks5.toml](reverse-socks5.toml) | 远端 |
+| 远端通过本机网络访问多个目标，无需额外代理 | [reverse-socks5.toml](reverse-socks5.toml) · [reverse-http.toml](reverse-http.toml) · [reverse-mixed.toml](reverse-mixed.toml) | 远端 |
 | 远端复用本机已有的 HTTP 代理 | [forward-existing-proxy.toml](forward-existing-proxy.toml) | 远端 |
 | 远端应用直接使用 HTTPS/WSS | [https-passthrough.toml](https-passthrough.toml) | 远端 |
 | 远端应用用 HTTP/WS 访问 HTTPS/WSS 服务 | [http-gateway.toml](http-gateway.toml) | 远端 |
@@ -78,11 +78,47 @@ curl http://127.0.0.1:18080/
 
 使用可信服务器，保留回环监听。能连接代理端口的远端用户也可能访问本机可达的内网资源。确认 sshd 没有通过 `GatewayPorts yes` 强制监听所有网卡。
 
+### HTTP / Mixed
+
+只需要 HTTP 代理时，在本机启动 `reverse-http.toml`。将 `my-server` 改为你的 SSH 别名。
+
+```sh
+ssh-channels-hub start -c examples/reverse-http.toml
+```
+
+在远端分别测试 HTTP 和 HTTPS。两条命令的代理地址都使用 `http://`。访问 HTTPS 时，客户端通过 CONNECT 建立隧道并验证目标证书，Hub 不解密 TLS 流量。
+
+```sh
+curl -x http://127.0.0.1:8080 http://example.com
+curl -x http://127.0.0.1:8080 https://example.com
+```
+
+若同一端口还要支持 SOCKS5，在本机改用 `ssh-channels-hub start -c examples/reverse-mixed.toml`。该示例监听 7890。在远端用子 shell 临时设置代理，退出后原有环境不变。
+
+```sh
+(
+  export http_proxy=http://127.0.0.1:7890
+  export https_proxy="$http_proxy"
+  export ALL_PROXY=socks5h://127.0.0.1:7890
+  export NO_PROXY=localhost,127.0.0.1,::1
+  curl https://example.com
+  curl -x "$ALL_PROXY" https://example.com
+)
+```
+
+上面的变量适用于支持它们的客户端。`ALL_PROXY` 需要 SOCKS5 支持，使用纯 HTTP 示例时请省略这一行，并把 HTTP 代理端口改为 8080。以下命令在远端为单次操作指定 HTTP 代理，不修改工具的永久配置。
+
+```sh
+git -c http.proxy=http://127.0.0.1:8080 ls-remote https://github.com/rust-lang/rust.git HEAD
+python -m pip --proxy http://127.0.0.1:8080 index versions requests
+npm --https-proxy=http://127.0.0.1:8080 view react version
+```
+
 ### 内置 SOCKS5
 
 `my-server:1080 → SSH → SSH Channels Hub → example.com:443`
 
-`reverse-socks5.toml` 使用 `local = "socks5"`，无需另装代理。仅支持无认证的 TCP CONNECT。在远端执行以下命令。`socks5h` 将域名交给本机解析，`socks5` 让 curl 在远端解析。
+`reverse-socks5.toml` 使用 `mode = "socks5"`，无需另装代理。仅支持无认证的 TCP CONNECT。在远端执行以下命令。`socks5h` 将域名交给本机解析，`socks5` 让 curl 在远端解析。
 
 ```sh
 curl --proxy socks5h://127.0.0.1:1080 https://example.com

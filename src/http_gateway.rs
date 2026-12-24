@@ -1,6 +1,6 @@
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use hyper::header::{
   CONNECTION, HOST, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION,
   TE, TRAILER, TRANSFER_ENCODING, UPGRADE,
@@ -9,17 +9,18 @@ use hyper::http::uri::{Authority, PathAndQuery, Scheme};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::{Client, connect::HttpConnector};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::client::legacy::{Builder, Client, connect::HttpConnector};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::warn;
 
-const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(300);
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(300);
 
-type BoxError = Box<dyn std::error::Error + Send + Sync>;
-type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
+pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
 type GatewayClient = Client<HttpsConnector<HttpConnector>, GatewayBody>;
 
 #[derive(Clone)]
@@ -80,7 +81,7 @@ impl HttpGateway {
     };
     let host_header = HeaderValue::from_str(&host_value)
       .map_err(|error| format!("Invalid HTTP gateway Host header: {error}"))?;
-    let client = Client::builder(TokioExecutor::new()).build(connector);
+    let client = upstream_client_builder().build(connector);
     Ok(Self {
       scheme,
       authority,
@@ -100,6 +101,7 @@ impl HttpGateway {
   {
     let gateway = self.clone();
     hyper::server::conn::http1::Builder::new()
+      .half_close(true)
       .serve_connection(
         TokioIo::new(stream),
         service_fn(move |request| {
@@ -119,6 +121,12 @@ impl HttpGateway {
     mut request: Request<Incoming>,
     channel_name: &str,
   ) -> Result<Response<GatewayBody>, Infallible> {
+    if !supported_transfer_encoding(request.headers()) {
+      return Ok(text_response(
+        StatusCode::NOT_IMPLEMENTED,
+        "Unsupported transfer encoding\n",
+      ));
+    }
     // Hyper provides the downstream upgrade handoff only for HTTP/1.1.
     let is_websocket = request.version() == Version::HTTP_11
       && has_header_token(request.headers(), CONNECTION, "upgrade")
@@ -153,9 +161,10 @@ impl HttpGateway {
       }
     };
 
+    let is_head = request.method() == Method::HEAD;
     let downstream_upgrade = is_websocket.then(|| hyper::upgrade::on(&mut request));
     *request.uri_mut() = uri;
-    strip_hop_by_hop_headers(request.headers_mut());
+    prepare_upstream_request(&mut request);
     if is_websocket {
       request
         .headers_mut()
@@ -169,6 +178,10 @@ impl HttpGateway {
     let request = Request::from_parts(parts, incoming_body(body));
 
     match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, self.client.request(request)).await {
+      Ok(Ok(response)) if !supported_response_encoding(is_head, &response) => Ok(text_response(
+        StatusCode::BAD_GATEWAY,
+        "Unsupported upstream transfer encoding\n",
+      )),
       Ok(Ok(mut response)) => {
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
           if !is_websocket
@@ -239,13 +252,49 @@ impl HttpGateway {
   }
 }
 
-fn incoming_body(body: Incoming) -> GatewayBody {
+pub(crate) fn upstream_client_builder() -> Builder {
+  let mut builder = Client::builder(TokioExecutor::new());
+  builder
+    .pool_timer(TokioTimer::new())
+    .pool_idle_timeout(POOL_IDLE_TIMEOUT);
+  builder
+}
+
+/// Hyper removes chunk framing but leaves other transfer codings applied.
+/// Reject chains (including repeated fields) before stripping hop headers.
+pub(crate) fn supported_transfer_encoding(headers: &HeaderMap) -> bool {
+  let mut values = headers.get_all(TRANSFER_ENCODING).iter();
+  match values.next() {
+    None => true,
+    Some(value) => value.as_bytes().eq_ignore_ascii_case(b"chunked") && values.next().is_none(),
+  }
+}
+
+/// HEAD and 304 can describe a hypothetical GET body without sending it.
+pub(crate) fn supported_response_encoding(is_head: bool, response: &Response<Incoming>) -> bool {
+  is_head
+    || response.status() == StatusCode::NOT_MODIFIED
+    || supported_transfer_encoding(response.headers())
+}
+
+/// Generate framing for the upstream hop from the decoded body. Hyper otherwise
+/// assumes that GET and HEAD have no body when the length is unknown.
+pub(crate) fn prepare_upstream_request(request: &mut Request<Incoming>) {
+  strip_hop_by_hop_headers(request.headers_mut());
+  if request.body().size_hint().exact().is_none() {
+    let headers = request.headers_mut();
+    headers.remove(hyper::header::CONTENT_LENGTH);
+    headers.insert(TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
+  }
+}
+
+pub(crate) fn incoming_body(body: Incoming) -> GatewayBody {
   body
     .map_err(|error| Box::new(error) as BoxError)
     .boxed_unsync()
 }
 
-fn text_response(status: StatusCode, message: &'static str) -> Response<GatewayBody> {
+pub(crate) fn text_response(status: StatusCode, message: &'static str) -> Response<GatewayBody> {
   let body = Full::new(Bytes::from_static(message.as_bytes()))
     .map_err(|error| -> BoxError { match error {} })
     .boxed_unsync();
@@ -276,7 +325,7 @@ fn is_websocket_response(headers: &HeaderMap) -> bool {
     && values.next().is_none()
 }
 
-fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop_headers(headers: &mut HeaderMap) {
   let nominated = headers
     .get_all(CONNECTION)
     .iter()
@@ -392,6 +441,51 @@ mod tests {
       }
     });
     (port, record_rx, task)
+  }
+
+  #[tokio::test]
+  async fn idle_upstream_expires_without_another_request() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uri = format!("http://{}/", listener.local_addr().unwrap())
+      .parse()
+      .unwrap();
+    let client = upstream_client_builder().build_http::<Full<Bytes>>();
+    let (mut server, response) = tokio::join!(
+      async {
+        let (mut server, _) = listener.accept().await.unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+          headers.push(server.read_u8().await.unwrap());
+        }
+        server
+          .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+          .await
+          .unwrap();
+        server
+      },
+      client.get(uri)
+    );
+    response.unwrap().collect().await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    assert!(
+      tokio::time::timeout(Duration::from_secs(1), server.read_u8())
+        .await
+        .is_err()
+    );
+    // The pool checks periodically. Advance past two sweeps, keeping the client alive.
+    tokio::time::advance(POOL_IDLE_TIMEOUT * 2).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    let mut byte = [0];
+    assert_eq!(
+      tokio::time::timeout(Duration::from_secs(1), server.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap(),
+      0
+    );
+    drop(client);
   }
 
   #[tokio::test]
