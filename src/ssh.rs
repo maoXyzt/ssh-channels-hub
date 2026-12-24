@@ -233,13 +233,19 @@ impl ReverseDestination {
         }
       },
       ReverseTarget::Socks5 => {
-        let mut incoming = channel.into_stream();
+        // ChannelStream::shutdown only sends EOF. Borrow the channel so errors
+        // can also close it even when the peer keeps its sending side open.
+        let mut channel = channel;
         let relay = async {
+          let writer = channel.make_writer();
+          let mut incoming = tokio::io::join(channel.make_reader(), writer);
           let mut outgoing = crate::socks5::connect(&mut incoming).await?;
           tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
         };
         if let Err(error) = relay.await {
-          let _ = tokio::io::AsyncWriteExt::shutdown(&mut incoming).await;
+          if let Err(close_error) = channel.close().await {
+            debug!(channel = %self.channel_name, %close_error, "Failed to close SOCKS5 channel");
+          }
           debug!(channel = %self.channel_name, %error, "SOCKS5 connection ended");
         }
       }

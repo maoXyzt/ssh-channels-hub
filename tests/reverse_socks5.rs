@@ -7,11 +7,14 @@ use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
   net::TcpListener,
   process::Command,
-  sync::oneshot,
+  sync::{mpsc, oneshot},
   time::timeout,
 };
 
-struct Server(Option<oneshot::Sender<Handle>>);
+struct Server {
+  ready: Option<oneshot::Sender<Handle>>,
+  closed: mpsc::Sender<russh::ChannelId>,
+}
 
 #[async_trait::async_trait]
 impl server::Handler for Server {
@@ -22,6 +25,15 @@ impl server::Handler for Server {
     Ok(Auth::Accept)
   }
 
+  async fn channel_close(
+    &mut self,
+    id: russh::ChannelId,
+    _: &mut Session,
+  ) -> Result<(), Self::Error> {
+    let _ = self.closed.send(id).await;
+    Ok(())
+  }
+
   async fn tcpip_forward(
     &mut self,
     address: &str,
@@ -29,21 +41,37 @@ impl server::Handler for Server {
     session: &mut Session,
   ) -> Result<bool, Self::Error> {
     assert_eq!((address, *port), ("127.0.0.1", 1080));
-    self.0.take().unwrap().send(session.handle()).ok().unwrap();
+    self
+      .ready
+      .take()
+      .unwrap()
+      .send(session.handle())
+      .ok()
+      .unwrap();
     Ok(true)
   }
 }
 
-async fn exercise(ssh: &TcpListener, config: Arc<server::Config>) {
+async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout: bool) {
   let (socket, _) = ssh.accept().await.unwrap();
   let (tx, rx) = oneshot::channel();
-  let _session = server::run_stream(config, socket, Server(Some(tx)))
-    .await
-    .unwrap();
+  let (closed, mut events) = mpsc::channel(4);
+  let _session = server::run_stream(
+    config,
+    socket,
+    Server {
+      ready: Some(tx),
+      closed,
+    },
+  )
+  .await
+  .unwrap();
   let handle = rx.await.unwrap();
   let open = || handle.channel_open_forwarded_tcpip("127.0.0.1", 1080, "127.0.0.1", 12345);
   // An incomplete handshake must not block the next channel.
-  let mut stalled = open().await.unwrap().into_stream();
+  let stalled = open().await.unwrap();
+  let stalled_id = stalled.id();
+  let mut stalled = stalled.into_stream();
   stalled.write_all(&[5, 1, 0]).await.unwrap();
   assert_eq!(stalled.read_u16().await.unwrap(), 0x0500);
   let mut proxy = open().await.unwrap().into_stream();
@@ -66,13 +94,41 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>) {
   let mut bytes = [0; 2];
   proxy.read_exact(&mut bytes).await.unwrap();
   assert_eq!(&bytes, b"hi");
+  // Keep the sending side open. A zero-length read alone would also pass on EOF.
+  if !check_timeout {
+    stalled.write_all(&[5, 2, 0, 1]).await.unwrap();
+    stalled.read_exact(&mut response).await.unwrap();
+    assert_eq!(&response[..2], &[5, 7]);
+  }
+  let limit = Duration::from_secs(if check_timeout { 15 } else { 3 });
+  assert_eq!(
+    timeout(limit, events.recv())
+      .await
+      .expect("expected SSH channel close"),
+    Some(stalled_id)
+  );
+
+  // Dial a closed loopback listener. OSes can report refusal or unreachable.
+  let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = unused.local_addr().unwrap().port();
+  drop(unused);
+  let refused = open().await.unwrap();
+  let refused_id = refused.id();
+  let mut refused = refused.into_stream();
+  refused
+    .write_all(&[5, 1, 0, 5, 1, 0, 1, 127, 0, 0, 1])
+    .await
+    .unwrap();
+  refused.write_u16(port).await.unwrap();
+  assert_eq!(refused.read_u16().await.unwrap(), 0x0500);
+  refused.read_exact(&mut response).await.unwrap();
+  assert!(matches!(&response[..2], [5, 4 | 5]), "{response:?}");
+  assert_eq!(events.recv().await, Some(refused_id));
+
+  // A sibling channel on this same session must still work.
   proxy.write_all(b"ok").await.unwrap();
   target.read_exact(&mut bytes).await.unwrap();
   assert_eq!(&bytes, b"ok");
-  stalled.write_all(&[5, 2, 0, 1]).await.unwrap();
-  stalled.read_exact(&mut response).await.unwrap();
-  assert_eq!(&response[..2], &[5, 7]);
-  assert_eq!(stalled.read(&mut bytes).await.unwrap(), 0);
   handle
     .disconnect(russh::Disconnect::ByApplication, "test".into(), "en".into())
     .await
@@ -128,9 +184,9 @@ remote = "1080"
     .kill_on_drop(true)
     .spawn()
     .unwrap();
-  let result = timeout(Duration::from_secs(20), async {
-    exercise(&ssh, config.clone()).await;
-    exercise(&ssh, config).await;
+  let result = timeout(Duration::from_secs(35), async {
+    exercise(&ssh, config.clone(), false).await;
+    exercise(&ssh, config, true).await;
   })
   .await;
   child.kill().await.unwrap();
