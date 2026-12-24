@@ -247,6 +247,8 @@ pub enum LocalEndpoint {
   Socks5,
 }
 
+/// Status and diagnostics show the TCP address. Serialization retains the
+/// configured URL scheme because it matters for gateway validation.
 impl std::fmt::Display for LocalEndpoint {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
@@ -1119,6 +1121,39 @@ fn resolve_auth(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn local_endpoint_display_and_config_round_trip() {
+    #[derive(Serialize, Deserialize)]
+    struct Config {
+      local: LocalEndpoint,
+    }
+
+    for (input, display, serialized) in [
+      (
+        "http://api.example",
+        "api.example:80",
+        "http://api.example:80",
+      ),
+      (
+        "https://api.example:8443/v1",
+        "api.example:8443",
+        "https://api.example:8443",
+      ),
+      ("https://[::1]", "[::1]:443", "https://[::1]:443"),
+      ("[::1]:8080", "[::1]:8080", "[::1]:8080"),
+      ("socks5", "SOCKS5", "socks5"),
+    ] {
+      let config: Config = toml::from_str(&format!("local = {input:?}")).unwrap();
+      assert_eq!(config.local.to_string(), display);
+      let encoded = toml::to_string(&config).unwrap();
+      assert_eq!(encoded.trim(), format!("local = {serialized:?}"));
+      assert_eq!(
+        toml::from_str::<Config>(&encoded).unwrap().local,
+        config.local
+      );
+    }
+  }
 
   #[cfg(unix)]
   #[test]
