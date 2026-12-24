@@ -3,14 +3,14 @@ use crate::{
   config::ChannelMode,
   http_gateway::{
     GatewayBody, UPSTREAM_HEADER_TIMEOUT, incoming_body, prepare_upstream_request,
-    strip_hop_by_hop_headers, supported_transfer_encoding, text_response, upstream_client_builder,
+    strip_hop_by_hop_headers, supported_response_encoding, supported_transfer_encoding,
+    text_response, upstream_client_builder,
   },
 };
 use hyper::{
-  Method, Request, Response, StatusCode,
+  Method, Request, Response, StatusCode, Uri,
   body::Incoming,
   header::{HOST, UPGRADE},
-  http::uri::Authority,
   service::service_fn,
 };
 use hyper_util::{
@@ -70,13 +70,25 @@ pub(crate) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
   Ok(())
 }
 
-fn valid_authority(authority: &Authority) -> bool {
-  // host() keeps IPv6 brackets. port_u16() returns None for both an omitted
-  // port and a malformed one, so only accept omission for a bare host.
-  !authority.as_str().contains('@')
-    && !authority.host().is_empty()
-    && (authority.as_str() == authority.host()
-      || authority.port_u16().is_some_and(|port| port != 0))
+/// Normalize an empty HTTP port before Hyper derives Host and the pool key.
+/// CONNECT uses authority-form and still requires an explicit nonzero port.
+fn normalize_target(uri: &mut Uri) -> Option<()> {
+  let authority = uri.authority()?;
+  let host = authority.host();
+  if authority.as_str().contains('@') || host.is_empty() {
+    return None;
+  }
+  // host() retains IPv6 brackets. An unparseable port is not an omitted one.
+  match authority.as_str().strip_prefix(host)? {
+    "" => Some(()),
+    ":" if uri.scheme_str() == Some("http") => {
+      let mut parts = uri.clone().into_parts();
+      parts.authority = Some(host.parse().ok()?);
+      *uri = Uri::from_parts(parts).ok()?;
+      Some(())
+    }
+    _ => authority.port_u16().filter(|port| *port != 0).map(|_| ()),
+  }
 }
 
 async fn handle(
@@ -93,14 +105,14 @@ async fn handle(
       "Unsupported transfer encoding\n",
     ));
   }
-  let uri = request.uri();
-  let Some(authority) = uri.authority() else {
-    return Ok(invalid());
-  };
-  if !valid_authority(authority) {
+  if normalize_target(request.uri_mut()).is_none() {
     return Ok(invalid());
   }
+  let uri = request.uri();
   if request.method() == Method::CONNECT {
+    let Some(authority) = uri.authority() else {
+      return Ok(invalid());
+    };
     let Some(port) = authority.port_u16() else {
       return Ok(invalid());
     };
@@ -126,13 +138,14 @@ async fn handle(
     return Ok(invalid());
   }
   // The absolute request URI determines both the destination and Host.
+  let is_head = request.method() == Method::HEAD;
   prepare_upstream_request(&mut request);
   request.headers_mut().remove(HOST);
   Ok(
     match timeout(UPSTREAM_HEADER_TIMEOUT, client.request(request)).await {
       Ok(Ok(mut response))
         if response.status() != StatusCode::SWITCHING_PROTOCOLS
-          && supported_transfer_encoding(response.headers()) =>
+          && supported_response_encoding(is_head, &response) =>
       {
         strip_hop_by_hop_headers(response.headers_mut());
         response.map(incoming_body)
@@ -151,13 +164,29 @@ mod tests {
     net::TcpListener,
   };
 
+  async fn read_request_headers(server: &mut TcpStream) {
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+      headers.push(server.read_u8().await.unwrap());
+    }
+  }
+
   #[test]
   fn accepts_ipv6_with_optional_port_but_rejects_invalid_ports() {
-    for value in ["[::1]", "[::1]:8080", "localhost"] {
-      assert!(valid_authority(&value.parse().unwrap()), "{value}");
+    for (value, expected) in [
+      ("[::1]", "[::1]"),
+      ("[::1]:8080", "[::1]:8080"),
+      ("[::1]:", "[::1]"),
+      ("localhost:", "localhost"),
+      ("localhost", "localhost"),
+    ] {
+      let mut uri = format!("http://{value}/p?q=1").parse().unwrap();
+      normalize_target(&mut uri).unwrap();
+      assert_eq!(uri.to_string(), format!("http://{expected}/p?q=1"));
     }
-    for value in ["[::1]:0", "[::1]:65536", "localhost:", "localhost:bad"] {
-      assert!(!valid_authority(&value.parse().unwrap()), "{value}");
+    for value in ["[::1]:0", "[::1]:65536", "localhost:bad"] {
+      let mut uri = format!("http://{value}/").parse().unwrap();
+      assert!(normalize_target(&mut uri).is_none(), "{value}");
     }
   }
 
@@ -171,10 +200,7 @@ mod tests {
       let request = format!("GET http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\n\r\n");
       client.write_all(request.as_bytes()).await.unwrap();
       let (mut server, _) = listener.accept().await.unwrap();
-      let mut headers = Vec::new();
-      while !headers.ends_with(b"\r\n\r\n") {
-        headers.push(server.read_u8().await.unwrap());
-      }
+      read_request_headers(&mut server).await;
       client.shutdown().await.unwrap();
       tokio::time::sleep(Duration::from_millis(20)).await;
       server
@@ -188,6 +214,35 @@ mod tests {
     })
     .await
     .unwrap();
+  }
+
+  #[tokio::test]
+  async fn preserves_bodyless_status_with_transfer_metadata() {
+    for (method, status) in [("HEAD", "200 OK"), ("GET", "304 Not Modified")] {
+      timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (mut client, stream) = duplex(4096);
+        let task = tokio::spawn(serve(stream, ChannelMode::Http));
+        let request =
+          format!("{method} http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        read_request_headers(&mut server).await;
+        let reply = format!("HTTP/1.1 {status}\r\nTransfer-Encoding: gzip, chunked\r\n\r\n");
+        server.write_all(reply.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).await.unwrap();
+        assert!(
+          response.starts_with(&format!("HTTP/1.1 {status}")),
+          "{response}"
+        );
+        assert!(!response.to_lowercase().contains("transfer-encoding"));
+        task.await.unwrap().unwrap();
+      })
+      .await
+      .unwrap();
+    }
   }
 
   #[tokio::test]
@@ -215,10 +270,7 @@ mod tests {
         format!("GET http://{addr}/ HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
       client.write_all(request.as_bytes()).await.unwrap();
       let (mut server, _) = listener.accept().await.unwrap();
-      let mut headers = Vec::new();
-      while !headers.ends_with(b"\r\n\r\n") {
-        headers.push(server.read_u8().await.unwrap());
-      }
+      read_request_headers(&mut server).await;
       server
         .write_all(
           b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
@@ -318,7 +370,12 @@ mod tests {
 
   #[tokio::test]
   async fn rejects_origin_form_and_missing_connect_port() {
-    for line in ["GET /", "CONNECT localhost", "GET http://localhost:65536/"] {
+    for line in [
+      "GET /",
+      "CONNECT localhost",
+      "CONNECT localhost:",
+      "GET http://localhost:65536/",
+    ] {
       let (mut client, stream) = duplex(4096);
       let task = tokio::spawn(serve(stream, ChannelMode::Http));
       client

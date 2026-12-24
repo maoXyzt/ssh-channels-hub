@@ -161,6 +161,7 @@ impl HttpGateway {
       }
     };
 
+    let is_head = request.method() == Method::HEAD;
     let downstream_upgrade = is_websocket.then(|| hyper::upgrade::on(&mut request));
     *request.uri_mut() = uri;
     prepare_upstream_request(&mut request);
@@ -177,7 +178,7 @@ impl HttpGateway {
     let request = Request::from_parts(parts, incoming_body(body));
 
     match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, self.client.request(request)).await {
-      Ok(Ok(response)) if !supported_transfer_encoding(response.headers()) => Ok(text_response(
+      Ok(Ok(response)) if !supported_response_encoding(is_head, &response) => Ok(text_response(
         StatusCode::BAD_GATEWAY,
         "Unsupported upstream transfer encoding\n",
       )),
@@ -267,6 +268,13 @@ pub(crate) fn supported_transfer_encoding(headers: &HeaderMap) -> bool {
     None => true,
     Some(value) => value.as_bytes().eq_ignore_ascii_case(b"chunked") && values.next().is_none(),
   }
+}
+
+/// HEAD and 304 can describe a hypothetical GET body without sending it.
+pub(crate) fn supported_response_encoding(is_head: bool, response: &Response<Incoming>) -> bool {
+  is_head
+    || response.status() == StatusCode::NOT_MODIFIED
+    || supported_transfer_encoding(response.headers())
 }
 
 /// Generate framing for the upstream hop from the decoded body. Hyper otherwise
