@@ -111,7 +111,7 @@ ssh-channels-hub start          # Ctrl+C 退出
 name      = "string"                            # 必填，唯一标识
 hostname  = "ssh-config-alias"                  # 必填，来自 ~/.ssh/config 的 alias
 direction = "local->remote" | "remote->local"   # 必填
-local     = "port" | "host:port" | "URL"        # 必填，本机这一侧的地址
+local     = "port" | "host:port" | "URL" | "socks5"  # 必填，本机这一侧的地址
 remote    = "port" | "host:port" | "URL"        # 必填，远端这一侧的地址
 ```
 
@@ -169,6 +169,10 @@ passphrase = "..."          # IdentityFile 被 passphrase 保护
 有限重试轮次耗尽后仍会自动恢复，但会改用最高 60 秒的第二层指数退避；session 成功建立后，两层计数都会重置。进程内 SSH 握手串行执行，以避免重连风暴。
 
 ### 更多示例
+
+[按场景查看独立配置](examples/README-zh.md)
+
+在 `remote->local` 下设置 `local = "socks5"` 和 `remote = "127.0.0.1:1080"`，远端即可通过本机网络访问外部资源，无需另装代理。在远端运行 `curl --proxy socks5h://127.0.0.1:1080 https://example.com` 验证。仅支持无认证的 TCP CONNECT，请使用可信服务器并保留回环监听。
 
 #### 与局域网其他设备共享隧道
 

@@ -1,0 +1,16 @@
+# Reach a private web server through a bastion.
+# Use the private-server and bastion Host blocks in the examples README.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -L 127.0.0.1:18080:127.0.0.1:80 private-server
+#
+# Start locally: ssh-channels-hub start -c examples/proxy-jump.toml
+# Local: curl http://127.0.0.1:18080
+
+[[channels]]
+name      = "private-web"
+hostname  = "private-server"
+direction = "local->remote"
+local     = "127.0.0.1:18080"
+remote    = "127.0.0.1:80"

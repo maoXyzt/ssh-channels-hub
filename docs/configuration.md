@@ -71,7 +71,7 @@ strict = false
 | `name` | string | yes | Unique channel name |
 | `hostname` | string | yes | `Host <alias>` from SSH config |
 | `direction` | string | yes | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
-| `local` | string | yes | Endpoint on this machine |
+| `local` | string | yes | Endpoint on this machine or `socks5` for reverse forwarding |
 | `remote` | string | yes | Endpoint on the SSH-server side |
 
 The meanings are fixed: `local` always means this machine and `remote` always
@@ -81,6 +81,8 @@ means the SSH-server side. `direction` determines which endpoint listens:
   connection to `remote` from the server.
 - `remote->local`: the server listens on `remote`; each connection is bridged
   to `local` on this machine.
+
+For `remote->local`, set `local = "socks5"` and `remote = "127.0.0.1:1080"` to let the server use this machine’s network without a separate proxy. Run `curl --proxy socks5h://127.0.0.1:1080 https://example.com` on the server. Only unauthenticated TCP CONNECT is supported. Use a trusted server and keep the listener on loopback. [Examples](../examples/README.md)
 
 Both endpoints accept these forms:
 
@@ -556,13 +558,15 @@ strict = false
 | `name` | string | ✅ | channel 唯一标识 |
 | `hostname` | string | ✅ | SSH config 中的 `Host <alias>` 别名 |
 | `direction` | string | ✅ | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
-| `local` | string | ✅ | 本机这一侧的地址，见下文「Endpoint 格式」 |
+| `local` | string | ✅ | 本机地址或反向代理模式 `socks5` |
 | `remote` | string | ✅ | 远端这一侧的地址 |
 
 **字段语义恒定**:`local` 永远表示本机这一侧、`remote` 永远表示 SSH 服务器这一侧 —— 与 `direction` 无关。变动的只是「谁监听 / 谁连接」:
 
 - `direction = "local->remote"`:本机监听 `local`，新连接通过隧道在服务器端打开到 `remote` 的 TCP。流量方向 `本机 local → 服务器 → 远端 remote`。
 - `direction = "remote->local"`:服务器在 `remote` 绑定监听，收到连接后桥接到本机 `local`。流量方向 `远端 remote → 服务器 → 本机 local`。
+
+在 `remote->local` 下设置 `local = "socks5"` 和 `remote = "127.0.0.1:1080"`，远端即可通过本机网络访问外部资源，无需另装代理。在远端运行 `curl --proxy socks5h://127.0.0.1:1080 https://example.com` 验证。仅支持无认证的 TCP CONNECT，请使用可信服务器并保留回环监听。 [配置示例](../examples/README-zh.md)
 
 **Endpoint 格式**(`local` / `remote` 都按这个解析):
 

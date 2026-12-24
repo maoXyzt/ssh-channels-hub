@@ -68,3 +68,13 @@ remote    = "127.0.0.1:80"
 # direction = "remote->local"
 # remote    = "18443"
 # local     = "https://api.internal.example/v1"  # URL path is not part of the TCP target
+
+# Reverse SOCKS5 without a local proxy. Only use on a trusted server.
+# Test there: curl --proxy socks5h://127.0.0.1:1080 https://example.com
+# See examples/ for standalone configurations.
+# [[channels]]
+# name      = "reverse-socks5"
+# hostname  = "example-server"
+# direction = "remote->local"
+# local     = "socks5"
+# remote    = "127.0.0.1:1080"

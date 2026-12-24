@@ -1,0 +1,17 @@
+Host my-server
+    HostName ssh.example.com
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+Host other-server
+    HostName other.example.com
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+Host bastion
+    HostName bastion.example.com
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+Host private-server
+    HostName web.internal.example
+    User alice
+    IdentityFile ~/.ssh/id_ed25519
+    ProxyJump bastion

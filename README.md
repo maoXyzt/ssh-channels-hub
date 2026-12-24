@@ -113,7 +113,7 @@ Now `mysql -h 127.0.0.1 -P 3306` goes through the tunnel.
 name      = "string"                            # required, unique identifier
 hostname  = "ssh-config-alias"                  # required; resolves via ~/.ssh/config
 direction = "local->remote" | "remote->local"   # required
-local     = "port" | "host:port" | "URL"        # required, this machine's side
+local     = "port" | "host:port" | "URL" | "socks5"  # required, this machine's side
 remote    = "port" | "host:port" | "URL"        # required, the SSH server's side
 ```
 
@@ -167,6 +167,10 @@ Omit this section to use all defaults.
 Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
 
 ### More examples
+
+[Browse standalone configurations](examples/README.md)
+
+For `remote->local`, set `local = "socks5"` and `remote = "127.0.0.1:1080"` to let the server use this machine’s network without a separate proxy. Run `curl --proxy socks5h://127.0.0.1:1080 https://example.com` on the server. Only unauthenticated TCP CONNECT is supported. Use a trusted server and keep the listener on loopback.
 
 #### Share the tunnel on the local network
 

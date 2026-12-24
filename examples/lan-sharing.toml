@@ -1,0 +1,16 @@
+# Share a remote website with trusted LAN devices.
+# Replace 192.168.1.10 with this machine’s LAN IP. Restrict access with a firewall.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -L 192.168.1.10:18080:127.0.0.1:80 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/lan-sharing.toml
+# LAN device: curl http://192.168.1.10:18080
+
+[[channels]]
+name      = "shared-site"
+hostname  = "my-server"
+direction = "local->remote"
+local     = "192.168.1.10:18080"
+remote    = "127.0.0.1:80"

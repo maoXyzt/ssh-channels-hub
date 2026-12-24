@@ -1,0 +1,22 @@
+# Tune exponential backoff for an intermittent SSH connection.
+# After five retries the outer recovery loop continues. Adjust delays in seconds.
+#
+# Replace Host aliases with entries in ~/.ssh/config and adjust ports.
+# OpenSSH equivalent (run one command per tunnel):
+#   ssh -NT -L 127.0.0.1:18080:127.0.0.1:80 my-server
+#
+# Start locally: ssh-channels-hub start -c examples/reconnection.toml
+# Local: curl http://127.0.0.1:18080
+
+[reconnection]
+max_retries = 5
+initial_delay_secs = 2
+max_delay_secs = 20
+use_exponential_backoff = true
+
+[[channels]]
+name      = "web"
+hostname  = "my-server"
+direction = "local->remote"
+local     = "127.0.0.1:18080"
+remote    = "127.0.0.1:80"

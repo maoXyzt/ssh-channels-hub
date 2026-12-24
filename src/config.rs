@@ -532,7 +532,7 @@ impl AppConfig {
   }
 
   /// Reject local listeners that the operating system cannot bind together.
-  pub(crate) fn validate_local_listeners(&self) -> Result<()> {
+  pub fn validate_local_listeners(&self) -> Result<()> {
     // ponytail: O(n²) startup validation; use indexed bind keys if channel counts become large.
     for (index, left) in self.channels.iter().enumerate() {
       let Some(a) = left.listener() else { continue };
@@ -728,6 +728,12 @@ impl AppConfig {
       out.push_str("# direction: \"local->remote\" (ssh -L) or \"remote->local\" (ssh -R).\n");
       out.push_str(
         "# local / remote: \"host:port\" (host defaults to 127.0.0.1) or HTTP/HTTPS URL.\n\n",
+      );
+      out.push_str(
+        "# For remote->local, local = \"socks5\" enables an unauthenticated TCP proxy.\n",
+      );
+      out.push_str(
+        "# Bind remote to loopback on a trusted server. See examples/reverse-socks5.toml.\n\n",
       );
       for entry in entries {
         let target = entry.hostname.as_deref().unwrap_or("?");
