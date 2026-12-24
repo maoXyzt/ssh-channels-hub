@@ -1,24 +1,29 @@
 # 配置示例
 
-[English](README.md)
+[English](README.md) · [配置参考](../docs/configuration.md) · [故障排查](../docs/troubleshooting.md)
 
-选择一个独立配置文件。每个文件都列出了等效的 OpenSSH 命令和验证命令，并标明在哪台机器上执行。
+**本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令和对应的 OpenSSH 用法。
 
-| 使用场景 | 配置文件 |
-|---|---|
-| 本机连接远端 PostgreSQL | [local-forward.toml](local-forward.toml) |
-| 远端访问本机开发站点 | [remote-forward.toml](remote-forward.toml) |
-| 远端通过本机网络访问外部资源，无需其他代理 | [reverse-socks5.toml](reverse-socks5.toml) |
-| 远端复用本机已有的 HTTP 代理 | [reverse-proxy.toml](reverse-proxy.toml) |
-| 远端访问本机网络中的 HTTPS 服务 | [internal-service.toml](internal-service.toml) |
-| 与可信局域网设备共享远端网站 | [lan-sharing.toml](lan-sharing.toml) |
-| 经跳板机访问内网 Web 服务 | [proxy-jump.toml](proxy-jump.toml) |
-| 同一 SSH 会话混合双向转发，另一台服务器提供 Redis | [multiple-channels.toml](multiple-channels.toml) |
-| 为不稳定的 SSH 连接调整指数退避 | [reconnection.toml](reconnection.toml) |
+## 1. 快速选择
 
-## 运行示例
+| 需求 | 配置文件 | 在哪里验证 |
+|---|---|---|
+| 本机连接远端 PostgreSQL | [local-forward.toml](local-forward.toml) | 本机 |
+| 远端访问本机开发站点 | [remote-forward.toml](remote-forward.toml) | 远端 |
+| 远端通过本机网络访问多个目标，无需额外代理 | [reverse-socks5.toml](reverse-socks5.toml) | 远端 |
+| 远端复用本机已有的 HTTP 代理 | [forward-existing-proxy.toml](forward-existing-proxy.toml) | 远端 |
+| 远端应用直接使用 HTTPS/WSS | [https-passthrough.toml](https-passthrough.toml) | 远端 |
+| 远端应用用 HTTP/WS 访问 HTTPS/WSS 服务 | [http-gateway.toml](http-gateway.toml) | 远端 |
+| 经跳板机访问内网网站 | [proxy-jump.toml](proxy-jump.toml) | 本机 |
+| 与可信设备共享隧道 | [lan-sharing.toml](lan-sharing.toml) | 局域网设备 |
+| 在两台服务器上管理三条隧道 | [multiple-channels.toml](multiple-channels.toml) | 本机和远端 |
+| 调整断线后的重试间隔 | [reconnection.toml](reconnection.toml) | 本机 |
 
-在仓库根目录把示例复制到一个新路径，按实际服务修改别名和端口。在 `~/.ssh/config` 中配置主机，并在启动前核对主机密钥。
+## 2. 第一次运行
+
+以下演示让远端读取本机的一条测试消息。先[安装工具](../README-zh.md#快速开始)，下载示例或在仓库根目录操作。下面的命令使用 POSIX shell。
+
+**准备 SSH。** 在本机 `~/.ssh/config` 配置可用的别名。替换以下占位值，核对服务器指纹并确认主机密钥已记录在 `known_hosts` 中。
 
 ```sshconfig
 Host my-server
@@ -27,32 +32,101 @@ Host my-server
     IdentityFile ~/.ssh/id_ed25519
 ```
 
+**本机终端 A。** 如果已有网站在 `127.0.0.1:3000` 运行，可直接使用它。否则用 Python 3 创建只含测试消息的临时站点，保持运行。
+
 ```sh
-cp examples/reverse-socks5.toml my-tunnel.toml
-# 修改 my-tunnel.toml 后再执行下面的命令。
+site=$(mktemp -d)
+printf 'Tunnel OK\n' > "$site/index.html"
+python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
+```
+
+**本机终端 B。** 将示例复制到新文件。若使用其他主机别名或端口，先修改副本，再校验并启动。保持前台进程运行。
+
+```sh
+cp examples/remote-forward.toml my-tunnel.toml
 ssh-channels-hub validate my-tunnel.toml
 ssh-channels-hub start -c my-tunnel.toml
 ```
 
-按 Ctrl+C 停止。组合多个场景时，将各文件的 `[[channels]]` 段复制到同一文件，确保名称唯一且监听地址不冲突。
+**远端终端。** 在 `my-server` 上执行以下命令。看到 `Tunnel OK` 或已有站点的内容，说明请求已到达本机。
 
-## 反向 SOCKS5
+```sh
+curl http://127.0.0.1:18080/
+```
 
-在 SSH 服务器上执行。使用 `socks5h` 时，curl 将域名交给运行 SSH Channels Hub 的本机解析。使用 `socks5` 时，curl 在远端自行解析。只有配置了代理的应用会使用隧道。
+**验证后停止。** 在终端 B 按 Ctrl+C，再停止终端 A 的临时站点。试用其他示例时，换掉复制命令中的文件名，按下文选择验证位置和命令。
+
+## 3. 基础端口转发
+
+### 本机访问远端数据库
+
+`psql → 127.0.0.1:15432 → SSH → my-server:5432`
+
+`local-forward.toml` 假设 PostgreSQL 在远端回环地址监听。替换数据库用户名，在本机执行 `psql -h 127.0.0.1 -p 15432 -U postgres`。数据库认证仍由 PostgreSQL 负责。
+
+### 远端访问本机网站
+
+`my-server:18080 → SSH → 127.0.0.1:3000`
+
+第 2 节使用的 `remote-forward.toml` 只暴露一个站点。若开发服务器监听其他端口，修改 `local`。远端访问的端口由 `remote` 决定。
+
+## 4. 让远端使用本机网络
+
+使用可信服务器，保留回环监听。能连接代理端口的远端用户也可能访问本机可达的内网资源。确认 sshd 没有通过 `GatewayPorts yes` 强制监听所有网卡。
+
+### 内置 SOCKS5
+
+`my-server:1080 → SSH → SSH Channels Hub → example.com:443`
+
+`reverse-socks5.toml` 使用 `local = "socks5"`，无需另装代理。仅支持无认证的 TCP CONNECT。在远端执行以下命令。`socks5h` 将域名交给本机解析，`socks5` 让 curl 在远端解析。
 
 ```sh
 curl --proxy socks5h://127.0.0.1:1080 https://example.com
 git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lang/rust.git HEAD
-export ALL_PROXY=socks5h://127.0.0.1:1080
-curl https://example.com
-unset ALL_PROXY
 ```
 
-SOCKS5 仅支持无认证的 TCP CONNECT。能访问该端口的用户也能访问本机可达的内网服务。请使用可信服务器，保留回环监听，并确认 sshd 没有通过 `GatewayPorts yes` 强制监听所有网卡。
+对支持 `ALL_PROXY` 的远端应用，也可以在子 shell 中临时启用代理。
 
-## 跳板机
+```sh
+(
+  export ALL_PROXY=socks5h://127.0.0.1:1080
+  curl https://example.com
+)
+```
 
-使用 `proxy-jump.toml` 时，在 `~/.ssh/config` 中添加以下别名。跳板机需使用无口令私钥，并在 `known_hosts` 中核对两台主机的密钥。
+### 复用已有 HTTP 代理
+
+`my-server:17890 → SSH → 127.0.0.1:7890 → example.com:443`
+
+若希望沿用本机代理的分流规则，选择 `forward-existing-proxy.toml`。先将 `local` 改为代理实际的 HTTP 或混合端口。在远端执行 `curl -x http://127.0.0.1:17890 https://example.com`。
+
+## 5. 访问固定 HTTPS 服务
+
+两个示例都由本机解析 `api.internal.example`。请把配置和命令里的域名换成实际服务，并使用有效的请求路径。选择哪一个取决于谁处理 TLS。
+
+### HTTPS 透传
+
+`my-server:18443 → SSH → api.internal.example:443`
+
+使用 `https-passthrough.toml` 时，远端客户端验证证书。适合需要 mTLS、HTTP/2 或端到端 TLS 的场景。在远端用 `--connect-to` 改变连接地址，保留原域名供 TLS SNI 和 HTTP Host 使用。
+
+```sh
+curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
+```
+
+### HTTP Gateway
+
+`my-server:5443 (HTTP/WS) → SSH → SSH Channels Hub → api.internal.example:443 (HTTPS/WSS)`
+
+`http-gateway.toml` 显式启用 `mode = "http-gateway"`。本机验证上游证书并处理 Host 和 SNI。远端应用到回环端口这一段是明文，必须使用可信服务器和 `GatewayPorts no` 或 `clientspecified`。在远端执行 `curl http://127.0.0.1:5443/health`。
+
+## 6. 跳板机与局域网
+
+### ProxyJump
+
+`127.0.0.1:18080 → bastion → private-server:80`
+
+使用 `proxy-jump.toml` 时，在本机 `~/.ssh/config` 配置两个别名。跳板机需要无口令私钥，提前核对两台主机的密钥。启动后在本机运行 `curl http://127.0.0.1:18080`。
 
 ```sshconfig
 Host bastion
@@ -66,3 +140,35 @@ Host private-server
     IdentityFile ~/.ssh/id_ed25519
     ProxyJump bastion
 ```
+
+### 局域网共享
+
+`LAN → 192.168.1.10:18080 → SSH → my-server:80`
+
+在 `lan-sharing.toml` 和验证命令中替换本机局域网 IP。先用防火墙限制来源，再从可信设备执行 `curl http://192.168.1.10:18080`。局域网设备到本机这一段 HTTP 流量没有 SSH 加密。
+
+## 7. 管理多个隧道
+
+### 多主机与多通道
+
+`multiple-channels.toml` 的前两条通道共用到 `my-server` 的 SSH 会话。第三条单独连接 `other-server`。先配置两个别名，并在本机启动第 2 节的测试站点。
+
+| 流量方向 | 验证位置 | 命令 |
+|---|---|---|
+| `18080 → my-server:80` | 本机 | `curl http://127.0.0.1:18080` |
+| `my-server:13000 → 3000` | 远端 `my-server` | `curl http://127.0.0.1:13000` |
+| `16379 → other-server:6379` | 本机 | `redis-cli -p 16379 PING` |
+
+### 自动重连
+
+`127.0.0.1:18080 → SSH → my-server:80`
+
+`reconnection.toml` 设置初始延迟 2 秒、退避上限 20 秒。五次重试后，外层恢复循环仍会继续。将它复制为 `my-tunnel.toml` 并启动后，在另一个本机终端运行 `ssh-channels-hub status -c my-tunnel.toml --watch`。网络恢复后，再用 `curl http://127.0.0.1:18080` 验证。
+
+组合示例时，将各个 `[[channels]]` 段放入同一文件，保持名称唯一并避免监听冲突。全局 `[reconnection]` 和 `[web]` 各保留一份，放在所有通道前面，适用于整个进程。
+
+## 8. 安全与排查
+
+- 远端端口只供可信用户使用。确认 sshd 允许远程转发，并检查实际监听地址，尤其是共享服务器上的无认证代理。
+- `validate` 通过只表示配置能解析。启动后用 `ssh-channels-hub status -c my-tunnel.toml` 查看连接状态。若端口已被占用，修改监听端口及对应的验证命令。
+- `test` 只探测本机监听端口。反向转发需要登录远端执行示例中的验证命令。若隧道已连接但请求失败，先在负责连接目标的机器上检查 DNS 和目标服务。

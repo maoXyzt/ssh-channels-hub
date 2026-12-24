@@ -92,6 +92,18 @@ Now `mysql -h 127.0.0.1 -P 3306` goes through the tunnel.
 
 > **Tip:** `ssh-channels-hub generate -o config.toml` scaffolds one commented-out `[[channels]]` block per alias in your SSH config — uncomment and fill in ports. Or `cp config.example.toml config.toml` for an annotated template.
 
+## Choose an example
+
+The [examples guide](examples/README.md) walks through starting and testing a tunnel to a local HTTP service. Or pick a standalone TOML file and adjust its SSH aliases and ports.
+
+| Goal | Examples |
+|---|---|
+| Reach a fixed port on the other machine | [Remote database](examples/local-forward.toml) · [Local website](examples/remote-forward.toml) |
+| Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
+| Reach one HTTPS service from the server | [Client handles TLS](examples/https-passthrough.toml) · [Gateway handles TLS](examples/http-gateway.toml) |
+| Connect via a bastion or share access | [ProxyJump](examples/proxy-jump.toml) · [LAN sharing](examples/lan-sharing.toml) |
+| Manage long-running tunnels | [Multiple channels](examples/multiple-channels.toml) · [Reconnection](examples/reconnection.toml) |
+
 ## Configuration
 
 `config.toml` is looked up in this order (first existing wins):
@@ -123,6 +135,8 @@ mode      = "tcp" | "http-gateway"              # optional, default: tcp
 - `local->remote` (≈ `ssh -L`): this machine listens on `local`; the server dials `remote` for each connection.
 - `remote->local` (≈ `ssh -R`): the server binds `remote`; incoming traffic is bridged to `local` on this side.
 
+For `remote->local` with the default `tcp` mode, `local = "socks5"` lets the remote application choose a destination per connection. This supports unauthenticated TCP CONNECT only. Use a loopback listener on a trusted server.
+
 Endpoints accept:
 
 - `"3306"` → `127.0.0.1:3306` (bare port, host defaults to loopback)
@@ -144,23 +158,6 @@ For `remote->local`, this machine resolves and dials the `local` hostname for ev
 TCP mode carries HTTPS/WSS end to end; gateway mode accepts HTTP/WS and uses
 HTTPS/WSS to the upstream. An `https://` endpoint alone does not enable
 gateway mode; in TCP mode it only supplies the target host and port.
-
-For gateway mode, add a reverse channel:
-
-```toml
-[[channels]]
-name      = "https-gateway"
-hostname  = "edge-server"
-direction = "remote->local"
-remote    = "5443"
-local     = "https://api.internal.example"
-mode      = "http-gateway"
-```
-
-On the SSH server, use `curl http://127.0.0.1:5443/v1` or connect a WebSocket
-client to `ws://127.0.0.1:5443/<actual-websocket-path>`.
-Both reach the same TLS upstream. `local = "api.internal.example:443"` is
-equivalent to the HTTPS URL.
 
 Gateway listeners must be loopback, and the SSH server must use
 `GatewayPorts no` or `clientspecified`. The client-to-loopback leg is plaintext;
@@ -201,48 +198,6 @@ passphrase = "..."          # for encrypted IdentityFile
 Omit this section to use all defaults.
 
 Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
-
-### More examples
-
-[Browse standalone configurations](examples/README.md)
-
-For `remote->local`, set `local = "socks5"` and `remote = "127.0.0.1:1080"` to let the server use this machine’s network without a separate proxy. Run `curl --proxy socks5h://127.0.0.1:1080 https://example.com` on the server. Only unauthenticated TCP CONNECT is supported. Use a trusted server and keep the listener on loopback.
-
-#### Share the tunnel on the local network
-
-**Scenario:** Let other LAN machines use a database tunnel on this machine.
-
-**Configuration:**
-
-```toml
-[[channels]]
-name      = "shared-db"
-hostname  = "db-server"
-direction = "local->remote"
-local     = "0.0.0.0:3306"
-remote    = "3306"
-```
-
-**Explanation:** The service listens on `0.0.0.0:3306` and forwards connections to `127.0.0.1:3306` on `db-server`. Restrict access with a firewall.
-
-#### Expose a local-network service to the SSH server
-
-**Scenario:** Expose a service on the local network to `edge-server` with `remote->local` (`ssh -R`).
-
-**Configuration:**
-
-```toml
-[[channels]]
-name      = "lan-api"
-hostname  = "edge-server"
-direction = "remote->local"
-local     = "https://api.internal.example/v1"
-remote    = "18443" # edge-server binds 127.0.0.1:18443
-```
-
-**Explanation:** For every connection to `127.0.0.1:18443` on `edge-server`, this machine resolves `api.internal.example` and connects to port 443. Clients must include `/v1` in their request URLs; the configured path is not added automatically. To accept external connections on the server, set `remote = "0.0.0.0:18443"` and configure `GatewayPorts clientspecified` in `sshd_config`.
-
-Full field reference: [docs/configuration.md](docs/configuration.md).
 
 ## Commands
 

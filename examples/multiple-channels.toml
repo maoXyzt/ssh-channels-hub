@@ -2,9 +2,8 @@
 # Define both aliases and run a local development site on port 3000.
 #
 # Replace Host aliases with entries in ~/.ssh/config and adjust ports.
-# OpenSSH equivalent (run one command per tunnel):
-#   ssh -NT -L 127.0.0.1:18080:127.0.0.1:80 my-server
-#   ssh -NT -R 127.0.0.1:13000:127.0.0.1:3000 my-server
+# OpenSSH equivalent (run one session per server):
+#   ssh -NT -L 127.0.0.1:18080:127.0.0.1:80 -R 127.0.0.1:13000:127.0.0.1:3000 my-server
 #   ssh -NT -L 127.0.0.1:16379:127.0.0.1:6379 other-server
 #
 # Start locally: ssh-channels-hub start -c examples/multiple-channels.toml

@@ -1,0 +1,16 @@
+# SSH server HTTP/WS -> SSH tunnel -> local gateway -> HTTPS/WSS upstream.
+# Replace my-server and api.internal.example. The local machine must resolve
+# the upstream hostname and trust its TLS certificate.
+# Keep the plaintext listener on loopback. Use GatewayPorts no or clientspecified.
+# OpenSSH -R alone cannot handle upstream TLS, Host and SNI for HTTP clients.
+#
+# Start locally: ssh-channels-hub start -c examples/http-gateway.toml
+# Server: curl http://127.0.0.1:5443/health
+
+[[channels]]
+name      = "https-gateway"
+hostname  = "my-server"
+direction = "remote->local"
+local     = "https://api.internal.example"
+remote    = "127.0.0.1:5443"
+mode      = "http-gateway"

@@ -92,6 +92,18 @@ ssh-channels-hub start          # Ctrl+C 退出
 > **提示**：`ssh-channels-hub generate -o config.toml` 会扫描 SSH config，为每个 alias 输出一个**注释掉的** `[[channels]]` 模板，取消注释后填写端口即可。
 > 也可以直接运行 `cp config.example.toml config.toml`，从带注释的示例文件开始配置。
 
+## 按场景选择配置
+
+[示例指南](examples/README-zh.md) 用一个本机 HTTP 服务演示从启动到验证的完整过程。也可以直接选择下面的 TOML 文件，替换 SSH 主机别名和端口。
+
+| 我想做什么 | 配置示例 |
+|---|---|
+| 在一端访问另一端的固定端口 | [本机访问数据库](examples/local-forward.toml) · [远端访问本机网站](examples/remote-forward.toml) |
+| 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
+| 让远端访问固定的 HTTPS 服务 | [客户端处理 TLS](examples/https-passthrough.toml) · [本机网关处理 TLS](examples/http-gateway.toml) |
+| 经跳板机连接或与其他设备共享 | [ProxyJump](examples/proxy-jump.toml) · [局域网共享](examples/lan-sharing.toml) |
+| 长期管理隧道 | [多通道](examples/multiple-channels.toml) · [重连策略](examples/reconnection.toml) |
+
 ## 配置
 
 `config.toml` 的默认查找顺序如下（第一个存在的文件生效）：
@@ -121,6 +133,8 @@ mode      = "tcp" | "http-gateway"              # 可选，默认 tcp
 - **`local->remote`**（≈ `ssh -L`）：本机监听 `local`，新连接由服务器转发到 `remote`。
 - **`remote->local`**（≈ `ssh -R`）：服务器监听 `remote`，流量经隧道桥接到本机的 `local`。
 
+反向转发还支持 `local = "socks5"`，由远端应用按连接指定目标。仅支持无认证的 TCP CONNECT，请在可信服务器上使用回环监听，并保留默认 `tcp` 模式。
+
 Endpoint 接受以下写法：
 
 - `"3306"` → `127.0.0.1:3306`（裸端口，host 默认为 loopback）
@@ -141,22 +155,6 @@ Endpoint 接受以下写法：
 
 TCP 模式端到端承载 HTTPS/WSS；gateway 模式接收 HTTP/WS，并使用 HTTPS/WSS 连接上游。仅写 `https://` endpoint 不会启用 gateway；
 在 TCP 模式下，它只提供目标域名和端口。
-
-使用 gateway 时，添加以下反向 channel：
-
-```toml
-[[channels]]
-name      = "https-gateway"
-hostname  = "edge-server"
-direction = "remote->local"
-remote    = "5443"
-local     = "https://api.internal.example"
-mode      = "http-gateway"
-```
-
-在 SSH 服务器上使用 `curl http://127.0.0.1:5443/v1`；
-WebSocket 客户端连接 `ws://127.0.0.1:5443/<实际的WebSocket路径>`。
-两者连接同一个 TLS 上游，`local = "api.internal.example:443"` 与 HTTPS URL 等效。
 
 Gateway 必须监听 loopback，SSH 服务器须使用 `GatewayPorts no` 或
 `clientspecified`。客户端到 loopback 监听的连接是明文，服务器与 daemon 之间由 SSH 加密。
@@ -202,51 +200,6 @@ passphrase = "..."          # IdentityFile 被 passphrase 保护
 
 每次重试都会加入 jitter。
 有限重试轮次耗尽后仍会自动恢复，但会改用最高 60 秒的第二层指数退避；session 成功建立后，两层计数都会重置。进程内 SSH 握手串行执行，以避免重连风暴。
-
-### 更多示例
-
-[按场景查看独立配置](examples/README-zh.md)
-
-在 `remote->local` 下设置 `local = "socks5"` 和 `remote = "127.0.0.1:1080"`，远端即可通过本机网络访问外部资源，无需另装代理。在远端运行 `curl --proxy socks5h://127.0.0.1:1080 https://example.com` 验证。仅支持无认证的 TCP CONNECT，请使用可信服务器并保留回环监听。
-
-#### 与局域网其他设备共享隧道
-
-**场景：** 让局域网其他设备使用本机的数据库隧道。
-
-**配置：**
-
-```toml
-[[channels]]
-name      = "shared-db"
-hostname  = "db-server"
-direction = "local->remote"
-local     = "0.0.0.0:3306"
-remote    = "3306"
-```
-
-**解释：** 服务监听 `0.0.0.0:3306`，并将连接转发到 `db-server` 上的
-`127.0.0.1:3306`。请使用防火墙限制访问。
-
-#### 向 SSH 服务器暴露本地网络服务
-
-**场景：** 使用 `remote->local`（`ssh -R`）向 `edge-server` 暴露本地网络服务。
-
-**配置：**
-
-```toml
-[[channels]]
-name      = "lan-api"
-hostname  = "edge-server"
-direction = "remote->local"
-local     = "https://api.internal.example/v1"
-remote    = "18443" # edge-server 监听 127.0.0.1:18443
-```
-
-**解释：** 每次连接到 `edge-server` 的 `127.0.0.1:18443` 时，本机都会解析
-`api.internal.example` 并连接其 443 端口。客户端必须在请求 URL 中包含 `/v1`，配置中的路径不会自动添加。如需接受服务器外部连接，将 `remote` 改为
-`"0.0.0.0:18443"`，并在 `sshd_config` 中设置 `GatewayPorts clientspecified`。
-
-完整字段说明：[docs/configuration.md](docs/configuration.md)。
 
 ## 命令
 
