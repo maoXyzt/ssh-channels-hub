@@ -87,7 +87,14 @@ fn normalize_target(uri: &mut Uri) -> Option<()> {
       *uri = Uri::from_parts(parts).ok()?;
       Some(())
     }
-    _ => authority.port_u16().filter(|port| *port != 0).map(|_| ()),
+    suffix => {
+      let digits = suffix.strip_prefix(':')?;
+      // Rust's unsigned integer parser also accepts a leading '+'.
+      if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+      }
+      authority.port_u16().filter(|port| *port != 0).map(|_| ())
+    }
   }
 }
 
@@ -184,7 +191,13 @@ mod tests {
       normalize_target(&mut uri).unwrap();
       assert_eq!(uri.to_string(), format!("http://{expected}/p?q=1"));
     }
-    for value in ["[::1]:0", "[::1]:65536", "localhost:bad"] {
+    for value in [
+      "[::1]:0",
+      "[::1]:65536",
+      "localhost:bad",
+      "localhost:+8080",
+      "[::1]:+80",
+    ] {
       let mut uri = format!("http://{value}/").parse().unwrap();
       assert!(normalize_target(&mut uri).is_none(), "{value}");
     }
@@ -369,11 +382,13 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn rejects_origin_form_and_missing_connect_port() {
+  async fn rejects_origin_form_and_invalid_proxy_ports() {
     for line in [
       "GET /",
       "CONNECT localhost",
       "CONNECT localhost:",
+      "CONNECT localhost:+8080",
+      "GET http://localhost:+8080/",
       "GET http://localhost:65536/",
     ] {
       let (mut client, stream) = duplex(4096);
