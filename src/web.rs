@@ -416,6 +416,11 @@ mod tests {
   }
 
   #[test]
+  fn socks5_has_no_http_link() {
+    assert_eq!(local_url("SOCKS5"), None);
+  }
+
+  #[test]
   fn local_url_formats_ipv6() {
     assert_eq!(local_url("::1:3306").as_deref(), Some("http://[::1]:3306"));
     assert_eq!(

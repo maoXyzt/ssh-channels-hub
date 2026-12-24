@@ -4,6 +4,7 @@ mod error;
 mod host_check;
 mod port_check;
 mod service;
+mod socks5;
 mod ssh;
 mod ssh_config;
 mod ui;
@@ -682,7 +683,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
           name: c.name.clone(),
           hostname: c.hostname.clone(),
           direction: c.direction,
-          local: format!("{}:{}", c.local.host, c.local.port),
+          local: c.local.to_string(),
           remote: format!("{}:{}", c.remote.host, c.remote.port),
           health: service::ChannelHealth::Stopped,
         })
@@ -1040,17 +1041,15 @@ async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
   let mut skipped = 0usize;
 
   for conn in &config.channels {
-    if conn.direction == config::Direction::RemoteToLocal {
+    let Some((local_host, local_port)) = conn.local_listen_bind() else {
       println!(
         "  ⏭ {} (remote→local) — skipped, test only covers local listeners",
         conn.name
       );
       skipped += 1;
       continue;
-    }
-
-    let local_host = conn.local.host.as_str();
-    let local_port = conn.local.port;
+    };
+    let local_host = local_host.as_str();
     let remote_addr = format!("{}:{}", conn.remote.host, conn.remote.port);
     let label = format!(
       "{} ({}:{} → {})",

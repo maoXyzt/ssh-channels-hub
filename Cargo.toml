@@ -50,3 +50,6 @@ tag-message = "release {{version}}"
 
 [package.metadata.binstall]
 bin-dir = "{ bin }{ binary-ext }"
+
+[dev-dependencies]
+tokio = { version = "1.40", features = ["test-util"] }

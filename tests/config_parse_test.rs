@@ -494,3 +494,38 @@ remote = "127.0.0.1:3306"
     _ => panic!("expected DirectTcpIp"),
   }
 }
+
+#[test]
+fn socks5_is_only_a_reverse_target() {
+  let mut config = parse(
+    r#"
+[[channels]]
+name = "proxy"
+hostname = "myserver"
+direction = "remote->local"
+remote = "1080"
+local = "socks5"
+"#,
+  );
+  assert_eq!(config.channels[0].local_listen_bind(), None);
+  assert!(
+    toml::to_string(&config.channels[0])
+      .unwrap()
+      .contains("\"socks5\"")
+  );
+  assert!(matches!(
+    config.build_channels().unwrap()[0].params,
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_port: 1080,
+      ..
+    }
+  ));
+  config.channels[0].direction = Direction::LocalToRemote;
+  assert!(
+    config
+      .build_channels()
+      .unwrap_err()
+      .to_string()
+      .contains("requires remote->local")
+  );
+}

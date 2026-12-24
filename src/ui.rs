@@ -272,6 +272,16 @@ pub fn resolved_channel_line(
       dest_host,
       dest_port,
     ),
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_host,
+      remote_bind_port,
+    } => format!(
+      "{} {}:{} {} SOCKS5",
+      direction_short(Direction::RemoteToLocal),
+      remote_bind_host,
+      remote_bind_port,
+      direction_arrow(Direction::RemoteToLocal)
+    ),
     ChannelTypeParams::ForwardedTcpIp {
       remote_bind_host,
       remote_bind_port,

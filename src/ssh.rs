@@ -1,5 +1,6 @@
 use crate::config::{
-  AuthConfig, ChannelConfig, ChannelTypeParams, Direction, JumpHopConfig, ReconnectionConfig,
+  AuthConfig, ChannelConfig, ChannelTypeParams, Direction, Endpoint, JumpHopConfig, LocalEndpoint,
+  ReconnectionConfig,
 };
 use crate::error::{AppError, Result};
 use crate::service::{ChannelHealth, ChannelStatus};
@@ -10,10 +11,10 @@ use russh_keys::key::KeyPair;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -180,31 +181,31 @@ struct ClientHandler {
   host: String,
   port: u16,
   via: String,
-  reverse_routes: ReverseRoutes,
+  reverse_routes: watch::Receiver<ReverseRoutes>,
+  session_cancel: CancellationToken,
 }
 
 #[derive(Clone)]
 struct ReverseDestination {
   channel_name: String,
-  local_host: String,
-  local_port: u16,
+  target: LocalEndpoint,
 }
 
 impl ReverseDestination {
-  async fn connect(&self) -> std::io::Result<TcpStream> {
-    TcpStream::connect((self.local_host.as_str(), self.local_port)).await
-  }
-
-  fn local_addr(&self) -> String {
-    if self.local_host.contains(':') {
-      format!("[{}]:{}", self.local_host, self.local_port)
-    } else {
-      format!("{}:{}", self.local_host, self.local_port)
+  async fn connect(
+    &self,
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+  ) -> std::io::Result<TcpStream> {
+    match &self.target {
+      LocalEndpoint::Tcp(endpoint) => {
+        TcpStream::connect((endpoint.host.as_str(), endpoint.port)).await
+      }
+      LocalEndpoint::Socks5 => crate::socks5::connect(stream).await,
     }
   }
 }
 
-type ReverseRoutes = Arc<StdRwLock<HashMap<u32, ReverseDestination>>>;
+type ReverseRoutes = HashMap<u32, ReverseDestination>;
 
 fn channel_names(configs: &[ChannelConfig]) -> String {
   configs
@@ -305,37 +306,35 @@ impl client::Handler for ClientHandler {
     _originator_port: u32,
     _session: &mut russh::client::Session,
   ) -> std::result::Result<(), Self::Error> {
-    let destination = match self.reverse_routes.read() {
-      Ok(routes) => routes.get(&connected_port).cloned(),
-      Err(poisoned) => poisoned.into_inner().get(&connected_port).cloned(),
-    };
-    let Some(destination) = destination else {
-      error!(
-        connected_address,
-        connected_port, "No local destination registered for forwarded-tcpip channel"
-      );
-      return Ok(());
-    };
-
-    match destination.connect().await {
-      Ok(mut stream) => {
-        let mut channel_stream = channel.into_stream();
-        let channel_name = destination.channel_name;
-        tokio::spawn(async move {
-          if let Err(e) = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await {
-            debug!(channel = %channel_name, error = ?e, "Forwarded-tcpip relay ended");
-          }
-        });
+    // russh may dispatch a channel before tcpip_forward's caller resumes.
+    // Wait outside the event loop until registration succeeds or setup ends.
+    let mut routes = self.reverse_routes.clone();
+    let cancel = self.session_cancel.clone();
+    let address = connected_address.to_owned();
+    tokio::spawn(async move {
+      let destination = tokio::select! {
+        _ = cancel.cancelled() => return,
+        result = routes.wait_for(|map| map.contains_key(&connected_port)) =>
+          result.ok().and_then(|map| map.get(&connected_port).cloned()),
+      };
+      let Some(destination) = destination else {
+        error!(connected_address = %address,connected_port,"No destination registered for forwarded-tcpip channel");
+        let _ = channel.close().await;
+        return;
+      };
+      let mut incoming = channel.into_stream();
+      let relay = async {
+        let mut outgoing = destination.connect(&mut incoming).await?;
+        tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
+      };
+      tokio::select! {
+        _ = cancel.cancelled() => {},
+        result = relay => if let Err(error) = result {
+          let _ = tokio::io::AsyncWriteExt::shutdown(&mut incoming).await;
+          debug!(channel = %destination.channel_name, target = %destination.target, %error, "Reverse connection ended");
+        }
       }
-      Err(e) => {
-        error!(
-            channel = %destination.channel_name,
-            local = %destination.local_addr(),
-            error = ?e,
-            "Failed to connect to local address for forwarded-tcpip"
-        );
-      }
-    }
+    });
     Ok(())
   }
 }
@@ -627,13 +626,16 @@ impl SshManager {
       );
     }
 
-    let reverse_routes = Arc::new(StdRwLock::new(HashMap::new()));
+    let (route_tx, reverse_routes) = watch::channel(HashMap::new());
+    let session_cancel = cancel.child_token();
+    let _session_guard = session_cancel.clone().drop_guard();
     let handler = ClientHandler {
+      session_cancel,
       channels: channel_names(configs),
       host: route.host.clone(),
       port: route.port,
       via,
-      reverse_routes: reverse_routes.clone(),
+      reverse_routes,
     };
     let handshake_permit = SSH_HANDSHAKE_LIMIT
       .acquire()
@@ -647,11 +649,14 @@ impl SshManager {
     for ((config, channel_health), has_ever_connected) in
       configs.iter().zip(&health).zip(has_ever_connected)
     {
-      if matches!(&config.params, ChannelTypeParams::ForwardedTcpIp { .. }) {
+      if matches!(
+        &config.params,
+        ChannelTypeParams::ForwardedTcpIp { .. } | ChannelTypeParams::ReverseSocks5 { .. }
+      ) {
         match register_forwarded_tcpip(
           &mut session,
           config,
-          reverse_routes.clone(),
+          &route_tx,
           channel_health.clone(),
           has_ever_connected,
         )
@@ -674,6 +679,7 @@ impl SshManager {
       }
     }
 
+    drop(route_tx);
     let session = Arc::new(session);
     let mut channel_tasks = JoinSet::new();
     for (index, (config, channel_health)) in configs.iter().zip(&health).enumerate() {
@@ -811,6 +817,14 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
       format!("{}:{}", listen_host, local_port),
       format!("{}:{}", dest_host, dest_port),
     ),
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_host,
+      remote_bind_port,
+    } => (
+      Direction::RemoteToLocal,
+      "SOCKS5".into(),
+      format!("{remote_bind_host}:{remote_bind_port}"),
+    ),
     ChannelTypeParams::ForwardedTcpIp {
       remote_bind_host,
       remote_bind_port,
@@ -870,20 +884,29 @@ fn established_session_outcome(error: AppError) -> Result<()> {
 async fn register_forwarded_tcpip(
   session: &mut client::Handle<ClientHandler>,
   config: &ChannelConfig,
-  reverse_routes: ReverseRoutes,
+  reverse_routes: &watch::Sender<ReverseRoutes>,
   health: Arc<StdMutex<ChannelHealth>>,
   has_ever_connected: &AtomicBool,
 ) -> Result<()> {
-  let ChannelTypeParams::ForwardedTcpIp {
-    remote_bind_host,
-    remote_bind_port,
-    local_connect_host,
-    local_connect_port,
-  } = &config.params
-  else {
-    return Err(AppError::SshChannel(
-      "register_forwarded_tcpip expects ForwardedTcpIp params".to_string(),
-    ));
+  let (remote_bind_host, remote_bind_port, target) = match &config.params {
+    ChannelTypeParams::ForwardedTcpIp {
+      remote_bind_host,
+      remote_bind_port,
+      local_connect_host,
+      local_connect_port,
+    } => (
+      remote_bind_host,
+      remote_bind_port,
+      LocalEndpoint::Tcp(Endpoint {
+        host: local_connect_host.clone(),
+        port: *local_connect_port,
+      }),
+    ),
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_host,
+      remote_bind_port,
+    } => (remote_bind_host, remote_bind_port, LocalEndpoint::Socks5),
+    _ => return Err(AppError::SshChannel("Expected reverse forward".into())),
   };
 
   info!(
@@ -905,22 +928,16 @@ async fn register_forwarded_tcpip(
   };
   let destination = ReverseDestination {
     channel_name: config.name.clone(),
-    local_host: local_connect_host.clone(),
-    local_port: *local_connect_port,
+    target: target.clone(),
   };
-  match reverse_routes.write() {
-    Ok(mut routes) => {
-      routes.insert(actual_port, destination);
-    }
-    Err(poisoned) => {
-      poisoned.into_inner().insert(actual_port, destination);
-    }
-  }
+  reverse_routes.send_modify(|routes| {
+    routes.insert(actual_port, destination);
+  });
 
   info!(
       channel = %config.name,
       remote = %format!("{}:{}", remote_bind_host, actual_port),
-      local = %format!("{}:{}", local_connect_host, local_connect_port),
+      local = %target,
       "Remote forward active (incoming connections will be bridged to local)"
   );
   set_health(&health, ChannelHealth::Connected);
@@ -1446,10 +1463,12 @@ mod tests {
 
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      local_host: "localhost".into(),
-      local_port,
+      target: LocalEndpoint::Tcp(Endpoint {
+        host: "localhost".into(),
+        port: local_port,
+      }),
     };
-    let mut stream = destination.connect().await.unwrap();
+    let mut stream = destination.connect(&mut tokio::io::empty()).await.unwrap();
     stream.write_all(b"ping").await.unwrap();
     let mut response = [0; 4];
     stream.read_exact(&mut response).await.unwrap();
@@ -1461,11 +1480,13 @@ mod tests {
   fn reverse_destination_brackets_ipv6_local_address() {
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      local_host: "::1".into(),
-      local_port: 443,
+      target: LocalEndpoint::Tcp(Endpoint {
+        host: "::1".into(),
+        port: 443,
+      }),
     };
 
-    assert_eq!(destination.local_addr(), "[::1]:443");
+    assert_eq!(destination.target.to_string(), "[::1]:443");
   }
 
   #[test]

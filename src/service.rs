@@ -79,7 +79,10 @@ fn same_ssh_route(left: &ChannelConfig, right: &ChannelConfig) -> bool {
 
 fn remote_bind_port(config: &ChannelConfig) -> Option<u16> {
   match config.params {
-    ChannelTypeParams::ForwardedTcpIp {
+    ChannelTypeParams::ReverseSocks5 {
+      remote_bind_port, ..
+    }
+    | ChannelTypeParams::ForwardedTcpIp {
       remote_bind_port, ..
     } if remote_bind_port != 0 => Some(remote_bind_port),
     _ => None,
@@ -196,6 +199,19 @@ impl ServiceManager {
         Ok(_) => {
           for channel_config in &channel_group {
             match &channel_config.params {
+              ChannelTypeParams::ReverseSocks5 {
+                remote_bind_host,
+                remote_bind_port,
+              } => {
+                ui::success(format!(
+                  "{}  remote {}:{} ← SOCKS5  via {}@{}",
+                  channel_config.name,
+                  remote_bind_host,
+                  remote_bind_port,
+                  channel_config.username,
+                  channel_config.host
+                ));
+              }
               ChannelTypeParams::ForwardedTcpIp {
                 remote_bind_host,
                 remote_bind_port,
@@ -427,6 +443,10 @@ mod tests {
       local_connect_port: 8080,
     };
     let mut first_remote = duplicate_remote_port.clone();
+    first_remote.params = ChannelTypeParams::ReverseSocks5 {
+      remote_bind_host: "127.0.0.1".into(),
+      remote_bind_port: 8080,
+    };
     first_remote.name = "first-remote".into();
 
     let groups = group_channels(vec![
