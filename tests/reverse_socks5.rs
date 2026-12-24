@@ -74,7 +74,9 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
   let mut stalled = stalled.into_stream();
   stalled.write_all(&[5, 1, 0]).await.unwrap();
   assert_eq!(stalled.read_u16().await.unwrap(), 0x0500);
-  let mut proxy = open().await.unwrap().into_stream();
+  let proxy = open().await.unwrap();
+  let proxy_id = proxy.id();
+  let mut proxy = proxy.into_stream();
   proxy.write_all(&[5, 1, 0]).await.unwrap();
   assert_eq!(proxy.read_u16().await.unwrap(), 0x0500);
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -129,6 +131,22 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
   proxy.write_all(b"ok").await.unwrap();
   target.read_exact(&mut bytes).await.unwrap();
   assert_eq!(&bytes, b"ok");
+  if !check_timeout {
+    // After a half-close the target can still send its final response.
+    proxy.shutdown().await.unwrap();
+    assert_eq!(target.read(&mut bytes).await.unwrap(), 0);
+    target.write_all(b"tx").await.unwrap();
+    target.shutdown().await.unwrap();
+    proxy.read_exact(&mut bytes).await.unwrap();
+    assert_eq!(&bytes, b"tx");
+    assert_eq!(proxy.read(&mut bytes).await.unwrap(), 0);
+    assert_eq!(
+      timeout(Duration::from_secs(3), events.recv())
+        .await
+        .expect("expected SSH channel close after clean relay"),
+      Some(proxy_id)
+    );
+  }
   handle
     .disconnect(russh::Disconnect::ByApplication, "test".into(), "en".into())
     .await

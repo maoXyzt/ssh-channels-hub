@@ -233,8 +233,8 @@ impl ReverseDestination {
         }
       },
       ReverseTarget::Socks5 => {
-        // ChannelStream::shutdown only sends EOF. Borrow the channel so errors
-        // can also close it even when the peer keeps its sending side open.
+        // Stream shutdown only sends EOF. Keep the channel until the relay
+        // finishes so a half-close still allows traffic in the other direction.
         let mut channel = channel;
         let relay = async {
           let writer = channel.make_writer();
@@ -243,10 +243,10 @@ impl ReverseDestination {
           tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
         };
         if let Err(error) = relay.await {
-          if let Err(close_error) = channel.close().await {
-            debug!(channel = %self.channel_name, %close_error, "Failed to close SOCKS5 channel");
-          }
           debug!(channel = %self.channel_name, %error, "SOCKS5 connection ended");
+        }
+        if let Err(error) = channel.close().await {
+          debug!(channel = %self.channel_name, %error, "Failed to close SOCKS5 channel");
         }
       }
       ReverseTarget::HttpGateway(gateway) => {
