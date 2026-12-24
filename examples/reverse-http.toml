@@ -1,0 +1,15 @@
+# Replace my-server with your SSH alias. Start on the machine running the hub:
+#   ssh-channels-hub start -c examples/reverse-http.toml
+# On the SSH server, test plain HTTP and HTTPS over CONNECT:
+#   curl -x http://127.0.0.1:8080 http://example.com
+#   curl -x http://127.0.0.1:8080 https://example.com
+#
+# No proxy authentication. Use a trusted server and ensure sshd does not
+# force wildcard binds with GatewayPorts yes. Omit local in proxy modes.
+
+[[channels]]
+name      = "reverse-http"
+hostname  = "my-server"
+direction = "remote->local"
+mode      = "http"
+remote    = "127.0.0.1:8080"

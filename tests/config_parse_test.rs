@@ -452,6 +452,8 @@ direction = "local->remote"
 remote = "80"
 "#,
   )
+  .unwrap()
+  .build_channels()
   .expect_err("missing `local` must be rejected");
   assert!(err.to_string().contains("local"));
 }
@@ -497,38 +499,45 @@ remote = "127.0.0.1:3306"
 }
 
 #[test]
-fn socks5_is_only_a_reverse_target() {
-  let mut config = parse(
-    r#"
+fn dynamic_proxies_require_reverse_direction_and_no_local_address() {
+  let base = r#"
 [[channels]]
 name = "proxy"
 hostname = "myserver"
 direction = "remote->local"
 remote = "1080"
-local = "socks5"
-"#,
-  );
-  assert_eq!(config.channels[0].local_listen_bind(), None);
-  assert!(
-    toml::to_string(&config.channels[0])
-      .unwrap()
-      .contains("\"socks5\"")
-  );
-  assert!(matches!(
-    config.build_channels().unwrap()[0].params,
-    ChannelTypeParams::ReverseSocks5 {
-      remote_bind_port: 1080,
-      ..
-    }
-  ));
-  config.channels[0].direction = Direction::LocalToRemote;
-  assert!(
-    config
-      .build_channels()
-      .unwrap_err()
-      .to_string()
-      .contains("requires remote->local")
-  );
+"#;
+  assert!(toml::from_str::<AppConfig>(&format!("{base}local = \"socks5\"")).is_err());
+  for (name, expected) in [
+    ("socks5", ChannelMode::Socks5),
+    ("http", ChannelMode::Http),
+    ("mixed", ChannelMode::Mixed),
+  ] {
+    let source = format!("{base}mode = {name:?}\n");
+    let mut config = parse(&source);
+    assert_eq!(config.channels[0].local_listen_bind(), None);
+    let encoded = toml::to_string(&config.channels[0]).unwrap();
+    assert!(encoded.contains(&format!("mode = {name:?}")));
+    assert!(!encoded.contains("local ="));
+    assert!(matches!(config.build_channels().unwrap()[0].params,
+      ChannelTypeParams::ReverseProxy {remote_bind_port:1080,mode,..} if mode == expected));
+    config.channels[0].direction = Direction::LocalToRemote;
+    assert!(
+      config
+        .build_channels()
+        .unwrap_err()
+        .to_string()
+        .contains("requires remote->local")
+    );
+    let fixed = parse(&format!("{source}local = \"8080\""));
+    assert!(
+      fixed
+        .build_channels()
+        .unwrap_err()
+        .to_string()
+        .contains("omit local")
+    );
+  }
 }
 
 #[test]
@@ -594,7 +603,6 @@ fn http_gateway_rejects_unsafe_or_ambiguous_configuration() {
       "direction",
     ),
     ("remote->local", "5443", "http://gateway.internal", "HTTPS"),
-    ("remote->local", "5443", "socks5", "incompatible"),
     (
       "remote->local",
       "0.0.0.0:5443",
@@ -652,7 +660,7 @@ local = "8443"
 mode = "http-gateway"
 "#,
   );
-  let ssh_channels_hub::config::LocalEndpoint::Tcp(local) = &config.channels[0].local else {
+  let Some(local) = &config.channels[0].local else {
     panic!("expected TCP endpoint")
   };
   assert_eq!(local.host, "127.0.0.1");

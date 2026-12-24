@@ -188,7 +188,7 @@ struct ClientHandler {
 
 #[derive(Clone)]
 enum ReverseTarget {
-  Socks5,
+  Proxy(ChannelMode),
   Tcp { local_host: String, local_port: u16 },
   HttpGateway(Box<HttpGateway>),
 }
@@ -206,7 +206,7 @@ impl ReverseDestination {
         local_host,
         local_port,
       } => TcpStream::connect((local_host.as_str(), *local_port)).await,
-      ReverseTarget::Socks5 | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
+      ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Expected a fixed TCP destination",
       )),
@@ -232,21 +232,20 @@ impl ReverseDestination {
           );
         }
       },
-      ReverseTarget::Socks5 => {
+      ReverseTarget::Proxy(mode) => {
         // Stream shutdown only sends EOF. Keep the channel until the relay
         // finishes so a half-close still allows traffic in the other direction.
         let mut channel = channel;
         let relay = async {
           let writer = channel.make_writer();
           let mut incoming = tokio::io::join(channel.make_reader(), writer);
-          let mut outgoing = crate::socks5::connect(&mut incoming).await?;
-          tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
+          crate::proxy::serve(&mut incoming, mode).await
         };
         if let Err(error) = relay.await {
-          debug!(channel = %self.channel_name, %error, "SOCKS5 connection ended");
+          debug!(channel = %self.channel_name, %error, "Proxy connection ended");
         }
         if let Err(error) = channel.close().await {
-          debug!(channel = %self.channel_name, %error, "Failed to close SOCKS5 channel");
+          debug!(channel = %self.channel_name, %error, "Failed to close proxy channel");
         }
       }
       ReverseTarget::HttpGateway(gateway) => {
@@ -270,7 +269,7 @@ impl ReverseDestination {
         local_host,
         local_port,
       } => format!("{}:{}", local_host, local_port),
-      ReverseTarget::Socks5 => "SOCKS5".into(),
+      ReverseTarget::Proxy(mode) => mode.label().into(),
       ReverseTarget::HttpGateway(_) => "HTTP gateway".to_string(),
     }
   }
@@ -714,7 +713,7 @@ impl SshManager {
     {
       if matches!(
         &config.params,
-        ChannelTypeParams::ForwardedTcpIp { .. } | ChannelTypeParams::ReverseSocks5 { .. }
+        ChannelTypeParams::ForwardedTcpIp { .. } | ChannelTypeParams::ReverseProxy { .. }
       ) {
         match register_forwarded_tcpip(
           &mut session,
@@ -880,12 +879,13 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
       format!("{}:{}", listen_host, local_port),
       format!("{}:{}", dest_host, dest_port),
     ),
-    ChannelTypeParams::ReverseSocks5 {
+    ChannelTypeParams::ReverseProxy {
+      mode,
       remote_bind_host,
       remote_bind_port,
     } => (
       Direction::RemoteToLocal,
-      "SOCKS5".into(),
+      mode.label().into(),
       format!("{remote_bind_host}:{remote_bind_port}"),
     ),
     ChannelTypeParams::ForwardedTcpIp {
@@ -909,10 +909,9 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
     hostname: config.hostname.clone(),
     direction,
     mode: match &config.params {
-      ChannelTypeParams::DirectTcpIp { .. } | ChannelTypeParams::ReverseSocks5 { .. } => {
-        ChannelMode::Tcp
-      }
-      ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
+      ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
+      ChannelTypeParams::ReverseProxy { mode, .. }
+      | ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
     },
     local,
     remote,
@@ -975,14 +974,24 @@ async fn register_forwarded_tcpip(
           HttpGateway::new(local_connect_host, *local_connect_port)
             .map_err(AppError::SshChannel)?,
         )),
+        _ => {
+          return Err(AppError::SshChannel(
+            "Unexpected proxy mode for fixed destination".into(),
+          ));
+        }
       };
 
       (remote_bind_host, remote_bind_port, target)
     }
-    ChannelTypeParams::ReverseSocks5 {
+    ChannelTypeParams::ReverseProxy {
+      mode,
       remote_bind_host,
       remote_bind_port,
-    } => (remote_bind_host, remote_bind_port, ReverseTarget::Socks5),
+    } => (
+      remote_bind_host,
+      remote_bind_port,
+      ReverseTarget::Proxy(*mode),
+    ),
     _ => return Err(AppError::SshChannel("Expected reverse forward".into())),
   };
 

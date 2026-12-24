@@ -80,7 +80,7 @@ fn same_ssh_route(left: &ChannelConfig, right: &ChannelConfig) -> bool {
 
 fn remote_bind_port(config: &ChannelConfig) -> Option<u16> {
   match config.params {
-    ChannelTypeParams::ReverseSocks5 {
+    ChannelTypeParams::ReverseProxy {
       remote_bind_port, ..
     }
     | ChannelTypeParams::ForwardedTcpIp {
@@ -200,15 +200,17 @@ impl ServiceManager {
         Ok(_) => {
           for channel_config in &channel_group {
             match &channel_config.params {
-              ChannelTypeParams::ReverseSocks5 {
+              ChannelTypeParams::ReverseProxy {
+                mode,
                 remote_bind_host,
                 remote_bind_port,
               } => {
                 ui::success(format!(
-                  "{}  remote {}:{} ← SOCKS5  via {}@{}",
+                  "{}  remote {}:{} ← {}  via {}@{}",
                   channel_config.name,
                   remote_bind_host,
                   remote_bind_port,
+                  mode.label(),
                   channel_config.username,
                   channel_config.host
                 ));
@@ -446,7 +448,8 @@ mod tests {
       mode: crate::config::ChannelMode::Tcp,
     };
     let mut first_remote = duplicate_remote_port.clone();
-    first_remote.params = ChannelTypeParams::ReverseSocks5 {
+    first_remote.params = ChannelTypeParams::ReverseProxy {
+      mode: crate::config::ChannelMode::Socks5,
       remote_bind_host: "127.0.0.1".into(),
       remote_bind_port: 8080,
     };

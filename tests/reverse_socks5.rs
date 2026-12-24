@@ -127,6 +127,32 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
   assert!(matches!(&response[..2], [5, 4 | 5]), "{response:?}");
   assert_eq!(events.recv().await, Some(refused_id));
 
+  // CONNECT shares the same listener and must preserve pipelined bytes.
+  let tunnel = open().await.unwrap();
+  let tunnel_id = tunnel.id();
+  let mut tunnel = tunnel.into_stream();
+  let addr = listener.local_addr().unwrap();
+  tunnel
+    .write_all(format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\nhello").as_bytes())
+    .await
+    .unwrap();
+  let (mut upstream, _) = listener.accept().await.unwrap();
+  let mut headers = Vec::new();
+  while !headers.ends_with(b"\r\n\r\n") {
+    headers.push(tunnel.read_u8().await.unwrap());
+  }
+  assert!(headers.starts_with(b"HTTP/1.1 200"));
+  let mut hello = [0; 5];
+  upstream.read_exact(&mut hello).await.unwrap();
+  assert_eq!(&hello, b"hello");
+  tunnel.shutdown().await.unwrap();
+  assert_eq!(upstream.read(&mut bytes).await.unwrap(), 0);
+  upstream.write_all(b"ok").await.unwrap();
+  upstream.shutdown().await.unwrap();
+  tunnel.read_exact(&mut bytes).await.unwrap();
+  assert_eq!(&bytes, b"ok");
+  assert_eq!(events.recv().await, Some(tunnel_id));
+
   // A sibling channel on this same session must still work.
   proxy.write_all(b"ok").await.unwrap();
   target.read_exact(&mut bytes).await.unwrap();
@@ -155,7 +181,7 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
 }
 
 #[tokio::test]
-async fn reverse_socks5_survives_ssh_reconnect() {
+async fn mixed_proxy_survives_ssh_reconnect() {
   let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = ssh.local_addr().unwrap().port();
   let key = KeyPair::generate_ed25519().unwrap();
@@ -186,7 +212,7 @@ password = "fixture"
 name = "proxy"
 hostname = "fixture"
 direction = "remote->local"
-local = "socks5"
+mode = "mixed"
 remote = "1080"
 "#,
   )

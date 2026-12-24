@@ -1,0 +1,14 @@
+# Start locally: ssh-channels-hub start -c examples/reverse-mixed.toml
+# Replace my-server with your SSH alias. No authentication. Use a trusted
+# server and check that sshd does not force wildcard binds with GatewayPorts yes.
+# On the server:
+#   curl -x http://127.0.0.1:7890 http://example.com
+#   curl -x http://127.0.0.1:7890 https://example.com
+#   curl -x socks5h://127.0.0.1:7890 https://example.com
+
+[[channels]]
+name      = "reverse-mixed"
+hostname  = "my-server"
+direction = "remote->local"
+mode      = "mixed"  # Use "http" to accept only HTTP proxy clients.
+remote    = "127.0.0.1:7890"

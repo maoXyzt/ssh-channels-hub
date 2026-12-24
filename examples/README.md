@@ -2,7 +2,7 @@
 
 [中文](README-zh.md) · [Configuration reference](../docs/configuration.md) · [Troubleshooting](../docs/troubleshooting.md)
 
-**Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes checks and notes on OpenSSH equivalents.
+**Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes verification commands and, where available, an OpenSSH equivalent.
 
 ## 1. Choose a configuration
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | Connect to PostgreSQL on the server | [local-forward.toml](local-forward.toml) | Local |
 | Reach a local development site from the server | [remote-forward.toml](remote-forward.toml) | Server |
-| Reach multiple destinations without a separate proxy | [reverse-socks5.toml](reverse-socks5.toml) | Server |
+| Reach multiple destinations without a separate proxy | [reverse-socks5.toml](reverse-socks5.toml) · [reverse-http.toml](reverse-http.toml) · [reverse-mixed.toml](reverse-mixed.toml) | Server |
 | Reuse a local HTTP proxy | [forward-existing-proxy.toml](forward-existing-proxy.toml) | Server |
 | Keep HTTPS/WSS end to end | [https-passthrough.toml](https-passthrough.toml) | Server |
 | Use HTTP/WS to reach an HTTPS/WSS service | [http-gateway.toml](http-gateway.toml) | Server |
@@ -78,11 +78,47 @@ The `remote-forward.toml` example in section 2 exposes one site. Change `local` 
 
 Use a trusted server and keep the listener on loopback. Other server users who can reach the proxy port may gain access to private resources reachable from your machine. Check that sshd does not force wildcard binds with `GatewayPorts yes`.
 
+### HTTP / Mixed
+
+For HTTP proxy clients, replace `my-server` with your SSH alias in `reverse-http.toml` and start the hub locally.
+
+```sh
+ssh-channels-hub start -c examples/reverse-http.toml
+```
+
+Run both checks on the server. The proxy URL uses `http://` even for HTTPS destinations. The client opens a CONNECT tunnel and verifies the destination certificate. The hub does not decrypt TLS traffic.
+
+```sh
+curl -x http://127.0.0.1:8080 http://example.com
+curl -x http://127.0.0.1:8080 https://example.com
+```
+
+To accept SOCKS5 on the same port, run `ssh-channels-hub start -c examples/reverse-mixed.toml` locally instead. This example listens on port 7890. On the server, use a subshell to keep the settings temporary.
+
+```sh
+(
+  export http_proxy=http://127.0.0.1:7890
+  export https_proxy="$http_proxy"
+  export ALL_PROXY=socks5h://127.0.0.1:7890
+  export NO_PROXY=localhost,127.0.0.1,::1
+  curl https://example.com
+  curl -x "$ALL_PROXY" https://example.com
+)
+```
+
+Client support for these variables varies. For the HTTP-only example, omit the SOCKS5 `ALL_PROXY` setting and use port 8080. These server-side commands set the HTTP proxy for one invocation without changing persistent settings.
+
+```sh
+git -c http.proxy=http://127.0.0.1:8080 ls-remote https://github.com/rust-lang/rust.git HEAD
+python -m pip --proxy http://127.0.0.1:8080 index versions requests
+npm --https-proxy=http://127.0.0.1:8080 view react version
+```
+
 ### Built-in SOCKS5
 
 `my-server:1080 → SSH → SSH Channels Hub → example.com:443`
 
-`reverse-socks5.toml` uses `local = "socks5"` without a separate proxy. It supports unauthenticated TCP CONNECT only. Run these commands on the server. Use `socks5h` for DNS on the machine running the hub or `socks5` for curl to resolve names on the server.
+`reverse-socks5.toml` uses `mode = "socks5"` without a separate proxy. It supports unauthenticated TCP CONNECT only. Run these commands on the server. Use `socks5h` for DNS on the machine running the hub or `socks5` for curl to resolve names on the server.
 
 ```sh
 curl --proxy socks5h://127.0.0.1:1080 https://example.com

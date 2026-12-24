@@ -99,7 +99,7 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 | Goal | Examples |
 |---|---|
 | Reach a fixed port on the other machine | [Remote database](examples/local-forward.toml) · [Local website](examples/remote-forward.toml) |
-| Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
+| Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
 | Reach one HTTPS service from the server | [Client handles TLS](examples/https-passthrough.toml) · [Gateway handles TLS](examples/http-gateway.toml) |
 | Connect via a bastion or share access | [ProxyJump](examples/proxy-jump.toml) · [LAN sharing](examples/lan-sharing.toml) |
 | Manage long-running tunnels | [Multiple channels](examples/multiple-channels.toml) · [Reconnection](examples/reconnection.toml) |
@@ -125,17 +125,17 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 name      = "string"                            # required, unique identifier
 hostname  = "ssh-config-alias"                  # required; resolves via ~/.ssh/config
 direction = "local->remote" | "remote->local"   # required
-local     = "port" | "host:port" | "URL" | "socks5"  # required, this machine's side
+local     = "port" | "host:port" | "URL"  # required for tcp and http-gateway
 remote    = "port" | "host:port" | "URL"        # required, the SSH server's side
-mode      = "tcp" | "http-gateway"              # optional, default: tcp
+mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # optional, default: tcp
 ```
 
 `local` and `remote` always name the address on their respective side regardless of direction. Direction decides who listens:
 
 - `local->remote` (≈ `ssh -L`): this machine listens on `local`; the server dials `remote` for each connection.
-- `remote->local` (≈ `ssh -R`): the server binds `remote`; incoming traffic is bridged to `local` on this side.
+- `remote->local` (≈ `ssh -R`): the server listens on `remote`. This machine connects to `local` or to the destination requested by the proxy client.
 
-For `remote->local` with the default `tcp` mode, `local = "socks5"` lets the remote application choose a destination per connection. This supports unauthenticated TCP CONNECT only. Use a loopback listener on a trusted server.
+For `remote->local`, omit `local` and set `mode` to `socks5` (TCP CONNECT), `http` (HTTP/1.1 and HTTPS via CONNECT), or `mixed` (both on one port). Replace the old `local = "socks5"` with `mode = "socks5"`. These proxies have no authentication. Bind to loopback on a trusted server. See [shell, Git, pip and npm examples](examples/README.md#http--mixed).
 
 Endpoints accept:
 

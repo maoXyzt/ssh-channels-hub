@@ -13,5 +13,5 @@
 name      = "reverse-socks5"
 hostname  = "my-server"
 direction = "remote->local"
-local     = "socks5"
+mode      = "socks5"
 remote    = "127.0.0.1:1080"
