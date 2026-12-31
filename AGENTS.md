@@ -22,7 +22,8 @@ and [workflows](docs/workflow.md) for CLI behavior.
 - Serialize SSH handshakes across the process to prevent reconnection storms.
 - Use `AppError::is_retryable` to classify failures. Authentication and host-key
   failures require intervention and must not trigger automatic retries.
-- Preserve configured backoff with jitter. `max_retries = 0` means unlimited retries.
+- Preserve configured backoff with jitter. `max_retries = 0` removes the retry count limit.
+  Apply optional `max_total_delay_secs` to inner sleeps including jitter.
   After a finite cycle, continue recovery with jittered exponential backoff capped
   at 60 seconds before jitter. Reset both retry levels when a session succeeds.
 

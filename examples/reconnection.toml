@@ -1,5 +1,6 @@
 # Tune exponential backoff for an intermittent SSH connection.
-# After five retries the outer recovery loop continues. Adjust delays in seconds.
+# Retry up to five times within 55 seconds of scheduled sleep per cycle.
+# The outer recovery loop continues when either limit is reached.
 #
 # Replace Host aliases with entries in ~/.ssh/config and adjust ports.
 # OpenSSH forwarding only. This command does not automatically reconnect.
@@ -10,6 +11,7 @@
 
 [reconnection]
 max_retries = 5
+max_total_delay_secs = 55
 initial_delay_secs = 2
 max_delay_secs = 20
 use_exponential_backoff = true

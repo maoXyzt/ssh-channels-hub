@@ -194,13 +194,16 @@ passphrase = "..."          # IdentityFile 被 passphrase 保护
 
 ```toml
 [reconnection]
-# max_retries             = 0     # default: 0 = 无限重试
+# max_retries             = 0     # default: 0 = 不限次数
+# max_total_delay_secs    = 120   # 可选，默认不限制
 # initial_delay_secs      = 1     # default: 1 秒
 # max_delay_secs          = 30    # default: 30 秒
 # use_exponential_backoff = true  # default: true
 ```
 
 全部使用默认值时，可省略本节。
+
+可选的 `max_total_delay_secs` 限制每轮累计重试等待时间，包含抖动，不含建连时间和外层退避。省略时不限制时间，设为 0 时每轮只尝试初次连接。即使 `max_retries = 0`，下一次等待将超出预算时也会进入外层退避。
 
 每次重试都会加入 jitter。
 有限重试轮次耗尽后仍会自动恢复，但会改用基础延迟最高 60 秒的第二层指数退避；session 成功建立后，两层计数都会重置。进程内 SSH 握手串行执行，以避免重连风暴。

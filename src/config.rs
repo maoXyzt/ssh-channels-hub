@@ -433,6 +433,9 @@ pub struct ReconnectionConfig {
   /// Maximum retry attempts (0 = unlimited)
   #[serde(default = "default_max_retries")]
   pub max_retries: u32,
+  /// Optional per-cycle sleep budget, including jitter. Zero skips inner retries.
+  #[serde(default)]
+  pub max_total_delay_secs: Option<u64>,
   /// Initial delay in seconds before retry
   #[serde(default = "default_initial_delay")]
   pub initial_delay_secs: u64,
@@ -482,6 +485,7 @@ impl Default for ReconnectionConfig {
   fn default() -> Self {
     Self {
       max_retries: default_max_retries(),
+      max_total_delay_secs: None,
       initial_delay_secs: default_initial_delay(),
       max_delay_secs: default_max_delay(),
       use_exponential_backoff: default_use_exponential(),
@@ -851,6 +855,9 @@ impl AppConfig {
     out.push_str("# --- Reconnection settings ---\n");
     out.push_str("[reconnection]\n");
     out.push_str("max_retries = 0\n");
+    out.push_str(
+      "# max_total_delay_secs = 120  # optional per-cycle sleep budget including jitter\n",
+    );
     out.push_str("initial_delay_secs = 1\n");
     out.push_str("max_delay_secs = 30\n");
     out.push_str("use_exponential_backoff = true\n");

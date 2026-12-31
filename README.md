@@ -193,13 +193,16 @@ passphrase = "..."          # for encrypted IdentityFile
 
 ```toml
 [reconnection]
-# max_retries             = 0     # default: 0 = unlimited
+# max_retries             = 0     # default: 0 = no count limit
+# max_total_delay_secs    = 120   # optional, omitted by default
 # initial_delay_secs      = 1     # default: 1 second
 # max_delay_secs          = 30    # default: 30 seconds
 # use_exponential_backoff = true  # default: true
 ```
 
 Omit this section to use all defaults.
+
+Optional `max_total_delay_secs` limits scheduled retry sleeps per cycle, including jitter. Connection time and outer recovery delays are excluded. Omit it for no time limit. Zero allows only the initial attempt in each cycle. If the next delay would exceed the budget, recovery moves to the outer backoff even when `max_retries = 0`.
 
 Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds before jitter; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
 

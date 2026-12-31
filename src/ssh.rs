@@ -1,5 +1,6 @@
 mod jump_stream;
 mod metrics;
+mod retry;
 use metrics::Metrics;
 
 use crate::config::{
@@ -10,8 +11,8 @@ use crate::error::{AppError, Result};
 use crate::http_gateway::HttpGateway;
 use crate::service::{ChannelHealth, ChannelStatus};
 use crate::ssh_config;
-use backon::{BackoffBuilder, ExponentialBuilder, Retryable};
 use jump_stream::JumpStream;
+use retry::{EXHAUSTED_RETRY_MAX_DELAY, exhausted_retry_backoff, jittered_retry_delay};
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::*;
 use std::collections::HashMap;
@@ -28,7 +29,6 @@ use tracing::{debug, error, info, warn};
 const MAX_SESSION_RELAYS: usize = 1024;
 const LATE_REPLY_GRACE: Duration = Duration::from_secs(45);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
-const EXHAUSTED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 // ponytail: one global permit favors server safety; use per-route semaphores if
 // unrelated hosts need parallel handshakes.
@@ -480,8 +480,7 @@ pub struct SshManager {
   cancellation_token: Option<CancellationToken>,
   /// Live channel health, shared with the spawned connection-group loop. Uses
   /// `std::sync::Mutex` because we only hold the lock for state writes
-  /// (never across `.await`), and `backon::Retry::notify` takes a sync
-  /// closure that needs to do the same.
+  /// and release the lock before any `.await`.
   health: Vec<Arc<StdMutex<ChannelHealth>>>,
 }
 
@@ -553,7 +552,7 @@ impl SshManager {
         .collect::<Vec<_>>();
 
       loop {
-        let result = tokio::select! {
+        let (attempt, result) = tokio::select! {
             _ = shutdown_rx.recv() => {
                 info!(route = %route_name, "Shutting down SSH manager");
                 mark_stopped = true;
@@ -634,12 +633,13 @@ impl SshManager {
           route = %route_name,
           backoff_ms = retry_delay.as_millis() as u64,
           error = %error,
+          attempt,
           "Retry cycle exhausted; waiting before starting a new cycle"
         );
         set_all_health(
           &health,
           ChannelHealth::Reconnecting {
-            attempt: reconnection_config.max_retries.saturating_add(1),
+            attempt,
             last_error: error.to_string(),
           },
         );
@@ -686,63 +686,36 @@ impl SshManager {
     health: Vec<Arc<StdMutex<ChannelHealth>>>,
     has_ever_connected: &[AtomicBool],
     metrics: &watch::Sender<Metrics>,
-  ) -> Result<()> {
+  ) -> (u32, Result<()>) {
     let route = configs
       .first()
       .expect("SshManager::start rejects empty channel groups");
-    let initial_delay =
-      Duration::from_secs(reconnection_config.initial_delay_secs).max(Duration::from_secs(1));
-    let max_delay = if reconnection_config.use_exponential_backoff {
-      Duration::from_secs(reconnection_config.max_delay_secs).max(initial_delay)
-    } else {
-      initial_delay
-    };
-    let max_times = if reconnection_config.max_retries == 0 {
-      usize::MAX
-    } else {
-      reconnection_config.max_retries as usize
-    };
-    let backoff = retry_backoff(initial_delay, max_delay, max_times);
-
-    let attempt_counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let health_for_attempt = health.clone();
-    let health_for_notify = health.clone();
-    let attempt_for_notify = attempt_counter.clone();
-
-    (|| {
-      let n = attempt_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-      set_all_health(
-        &health_for_attempt,
-        ChannelHealth::Connecting { attempt: n },
-      );
-      let health = health.clone();
-      let cancel = cancel.clone();
-      let current = metrics.borrow().next_session();
-      metrics.send_replace(current.clone());
-      async move {
-        Self::establish_connection(configs, cancel, health, has_ever_connected, current).await
-      }
-    })
-    .retry(backoff)
-    .when(AppError::is_retryable)
-    .notify(move |err, dur| {
-      let attempt = attempt_for_notify.load(std::sync::atomic::Ordering::Relaxed);
-      warn!(
-          host = %route.host,
-          port = route.port,
-          attempt,
-          backoff_ms = dur.as_millis() as u64,
-          error = %err,
-          "Connect attempt failed, will retry"
-      );
-      set_all_health(
-        &health_for_notify,
-        ChannelHealth::Reconnecting {
-          attempt,
-          last_error: err.to_string(),
-        },
-      );
-    })
+    retry::run_cycle(
+      retry::cycle_delays(reconnection_config),
+      |attempt| {
+        set_all_health(&health, ChannelHealth::Connecting { attempt });
+        let current = metrics.borrow().next_session();
+        metrics.send_replace(current.clone());
+        Self::establish_connection(
+          configs,
+          cancel.clone(),
+          health.clone(),
+          has_ever_connected,
+          current,
+        )
+      },
+      |attempt, error, delay| {
+        warn!(host = %route.host, port = route.port, attempt, backoff_ms = delay.as_millis() as u64,
+          %error, "Connect attempt failed, will retry");
+        set_all_health(
+          &health,
+          ChannelHealth::Reconnecting {
+            attempt,
+            last_error: error.to_string(),
+          },
+        );
+      },
+    )
     .await
   }
 
@@ -1021,32 +994,6 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
     remote,
     health,
   }
-}
-
-fn exhausted_retry_backoff(initial_delay: Duration) -> impl Iterator<Item = Duration> {
-  retry_backoff(initial_delay, EXHAUSTED_RETRY_MAX_DELAY, usize::MAX)
-}
-
-fn retry_backoff(
-  initial_delay: Duration,
-  max_delay: Duration,
-  max_times: usize,
-) -> impl Iterator<Item = Duration> {
-  ExponentialBuilder::default()
-    .with_min_delay(initial_delay)
-    .with_max_delay(max_delay)
-    .with_max_times(max_times)
-    .build()
-    .map(move |delay| jittered_retry_delay(delay, initial_delay))
-}
-
-// backon 1.x scales jitter with each step. Keep the original fixed jitter window
-// so a 60-second base delay cannot turn into a two-minute reconnect wait.
-fn jittered_retry_delay(delay: Duration, initial_delay: Duration) -> Duration {
-  if initial_delay.is_zero() {
-    return delay;
-  }
-  delay.saturating_add(rand::random_range(Duration::ZERO..initial_delay))
 }
 
 /// `Ok` tells the outer manager to reset the finite retry cycle only after a
@@ -1933,25 +1880,6 @@ mod tests {
       proxy_jump_route(&[jump("edge"), jump("inner")]),
       "edge -> inner"
     );
-  }
-
-  #[test]
-  fn empty_jitter_window_returns_base_delay() {
-    assert_eq!(
-      jittered_retry_delay(Duration::from_secs(1), Duration::ZERO),
-      Duration::from_secs(1)
-    );
-  }
-
-  #[test]
-  fn exhausted_retry_backoff_reaches_sixty_seconds_with_jitter() {
-    let mut backoff = exhausted_retry_backoff(Duration::from_secs(1));
-
-    for base_secs in [1, 2, 4, 8, 16, 32, 60, 60] {
-      let delay = backoff.next().expect("unlimited retry delay");
-      assert!(delay >= Duration::from_secs(base_secs));
-      assert!(delay < Duration::from_secs(base_secs + 1));
-    }
   }
 
   #[test]

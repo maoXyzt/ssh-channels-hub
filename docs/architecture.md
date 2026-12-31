@@ -125,7 +125,7 @@ transport internals.
 - A retryable channel failure may rebuild the shared session and all channels in
   that route group.
 
-After a finite retry cycle is exhausted, recovery continues with a second
+When the retry count or per-cycle sleep budget is exhausted, recovery continues with a second
 jittered exponential backoff capped at 60 seconds before jitter. A successful session resets
 both retry levels.
 
@@ -259,7 +259,7 @@ Channel 健康状态依次表现为 `Stopped`、`Connecting`、`Connected`、
 - 永久的 channel 级错误会禁用该 channel；条件允许时，兼容 channels 继续运行。
 - 可重试的 channel 错误可能重建共享 session 及该路由组的全部 channels。
 
-有限重试轮次耗尽后，使用基础延迟最高 60 秒的第二层 jitter 指数退避继续恢复；session
+重试次数或单轮等待预算耗尽后，使用基础延迟最高 60 秒的第二层 jitter 指数退避继续恢复；session
 成功后两层重试状态都会重置。
 
 ### 7. 安全边界
