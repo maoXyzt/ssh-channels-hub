@@ -197,7 +197,7 @@ passphrase = "..."          # for encrypted IdentityFile
 
 Omit this section to use all defaults.
 
-Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
+Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds before jitter; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
 
 ## Commands
 

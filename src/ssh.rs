@@ -26,6 +26,16 @@ const EXHAUSTED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 // unrelated hosts need parallel handshakes.
 static SSH_HANDSHAKE_LIMIT: Semaphore = Semaphore::const_new(1);
 
+// Both target and jump hosts use pinned public keys. We do not trust certificate authorities.
+fn plain_host_key(
+  identity: &PublicKeyOrCertificate,
+) -> std::result::Result<&keys::PublicKey, russh::Error> {
+  match identity {
+    PublicKeyOrCertificate::PublicKey { key, .. } => Ok(key),
+    PublicKeyOrCertificate::Certificate(_) => Err(russh::Error::UnknownKey),
+  }
+}
+
 fn check_known_host_key(
   host: &str,
   port: u16,
@@ -55,13 +65,7 @@ impl client::Handler for JumpClientHandler {
     &mut self,
     identity: &PublicKeyOrCertificate,
   ) -> std::result::Result<bool, Self::Error> {
-    let PublicKeyOrCertificate::PublicKey {
-      key: server_public_key,
-      ..
-    } = identity
-    else {
-      return Err(russh::Error::UnknownKey);
-    };
+    let server_public_key = plain_host_key(identity)?;
     let home = dirs::home_dir();
     let known_hosts_path = ssh_config::default_known_hosts_path();
     let known_hosts_path_display = known_hosts_path
@@ -317,13 +321,7 @@ impl client::Handler for ClientHandler {
     &mut self,
     identity: &PublicKeyOrCertificate,
   ) -> std::result::Result<bool, Self::Error> {
-    let PublicKeyOrCertificate::PublicKey {
-      key: server_public_key,
-      ..
-    } = identity
-    else {
-      return Err(russh::Error::UnknownKey);
-    };
+    let server_public_key = plain_host_key(identity)?;
     let known_hosts_path = ssh_config::default_known_hosts_path();
     let known_hosts_path_display = known_hosts_path
       .as_ref()
@@ -958,6 +956,9 @@ fn retry_backoff(
 // backon 1.x scales jitter with each step. Keep the original fixed jitter window
 // so a 60-second base delay cannot turn into a two-minute reconnect wait.
 fn jittered_retry_delay(delay: Duration, initial_delay: Duration) -> Duration {
+  if initial_delay.is_zero() {
+    return delay;
+  }
   delay.saturating_add(rand::random_range(Duration::ZERO..initial_delay))
 }
 
@@ -1323,16 +1324,28 @@ where
   Ok((hops, terminal))
 }
 
+// russh interprets an absent RSA hash as SHA-1. Keep the previous SHA-2 policy
+// even if the server omits the server-sig-algs extension.
+fn rsa_signature_hash(advertised: Option<Option<HashAlg>>) -> Result<HashAlg> {
+  match advertised {
+    Some(Some(hash)) => Ok(hash),
+    None => Ok(HashAlg::Sha256),
+    Some(None) => Err(AppError::SshAuthentication(
+      "Server does not offer RSA SHA-2 signatures".into(),
+    )),
+  }
+}
+
 async fn signing_key<H: client::Handler>(
   session: &client::Handle<H>,
   key: PrivateKey,
 ) -> Result<PrivateKeyWithHashAlg> {
   let hash = if key.algorithm().is_rsa() {
-    session
+    let advertised = session
       .best_supported_rsa_hash()
       .await
-      .map_err(|e| AppError::SshConnection(format!("RSA signature negotiation failed: {e}")))?
-      .flatten()
+      .map_err(|e| AppError::SshConnection(format!("RSA signature negotiation failed: {e}")))?;
+    Some(rsa_signature_hash(advertised)?)
   } else {
     None
   };
@@ -1701,6 +1714,15 @@ mod tests {
   }
 
   #[test]
+  fn rsa_authentication_requires_sha2_even_without_server_extensions() {
+    for hash in [HashAlg::Sha256, HashAlg::Sha512] {
+      assert_eq!(rsa_signature_hash(Some(Some(hash))).unwrap(), hash);
+    }
+    assert_eq!(rsa_signature_hash(None).unwrap(), HashAlg::Sha256);
+    assert!(!rsa_signature_hash(Some(None)).unwrap_err().is_retryable());
+  }
+
+  #[test]
   fn known_rsa_key_preserves_signature_preference_order() {
     let sha512 = Algorithm::Rsa {
       hash: Some(HashAlg::Sha512),
@@ -1727,6 +1749,14 @@ mod tests {
     assert_eq!(
       proxy_jump_route(&[jump("edge"), jump("inner")]),
       "edge -> inner"
+    );
+  }
+
+  #[test]
+  fn empty_jitter_window_returns_base_delay() {
+    assert_eq!(
+      jittered_retry_delay(Duration::from_secs(1), Duration::ZERO),
+      Duration::from_secs(1)
     );
   }
 

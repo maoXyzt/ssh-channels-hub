@@ -24,7 +24,7 @@ and [workflows](docs/workflow.md) for CLI behavior.
   failures require intervention and must not trigger automatic retries.
 - Preserve configured backoff with jitter. `max_retries = 0` means unlimited retries.
   After a finite cycle, continue recovery with jittered exponential backoff capped
-  at 60 seconds. Reset both retry levels when a session succeeds.
+  at 60 seconds before jitter. Reset both retry levels when a session succeeds.
 
 ## Implementation guidelines
 
