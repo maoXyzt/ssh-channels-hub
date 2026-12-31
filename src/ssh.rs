@@ -1,4 +1,6 @@
 mod jump_stream;
+mod metrics;
+use metrics::Metrics;
 
 use crate::config::{
   AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, JumpHopConfig,
@@ -209,6 +211,7 @@ struct ClientHandler {
   ended: Option<oneshot::Sender<client::DisconnectReason<russh::Error>>>,
   slots: Arc<Semaphore>,
   reverse_tasks: JoinSet<()>,
+  metrics: Metrics,
 }
 
 #[derive(Clone)]
@@ -397,6 +400,16 @@ impl client::Handler for ClientHandler {
     }
   }
 
+  async fn kex_done(
+    &mut self,
+    _: Option<&[u8]>,
+    names: &russh::Names,
+    _: &mut client::Session,
+  ) -> std::result::Result<(), Self::Error> {
+    self.metrics.negotiated(names);
+    Ok(())
+  }
+
   async fn disconnected(
     &mut self,
     reason: client::DisconnectReason<Self::Error>,
@@ -431,6 +444,7 @@ impl client::Handler for ClientHandler {
     let mut routes = self.reverse_routes.clone();
     let cancel = self.session_cancel.clone();
     let address = connected_address.to_owned();
+    let metrics = self.metrics.clone();
     self.reverse_tasks.spawn(async move {
       let _slot = slot;
       let destination = tokio::select! {
@@ -447,6 +461,7 @@ impl client::Handler for ClientHandler {
         return;
       };
       reply.accept().await;
+      let _active = metrics.active_relay();
       tokio::select! {
         _ = cancel.cancelled() => {},
         _ = destination.relay(channel) => {},
@@ -458,6 +473,7 @@ impl client::Handler for ClientHandler {
 
 /// SSH connection manager
 pub struct SshManager {
+  metrics: watch::Sender<Metrics>,
   configs: Vec<ChannelConfig>,
   reconnection_config: ReconnectionConfig,
   shutdown_tx: Option<mpsc::Sender<()>>,
@@ -479,6 +495,7 @@ impl SshManager {
     Self {
       configs,
       reconnection_config,
+      metrics: watch::Sender::new(Metrics::default()),
       shutdown_tx: None,
       cancellation_token: None,
       health,
@@ -491,11 +508,18 @@ impl SshManager {
 
   /// Snapshots for the `status` command: topology and live health per channel.
   pub fn snapshots(&self) -> impl Iterator<Item = ChannelStatus> + '_ {
+    let session = self.metrics.borrow().snapshot();
     self
       .configs
       .iter()
       .zip(&self.health)
-      .map(|(config, health)| channel_status(config, health))
+      .map(move |(config, health)| {
+        let mut status = channel_status(config, health);
+        if status.health.is_connected() {
+          status.session = Some(session.clone());
+        }
+        status
+      })
   }
 
   /// Start managing the shared SSH connection and its channels.
@@ -509,6 +533,7 @@ impl SshManager {
     self.cancellation_token = Some(cancel.clone());
     self.shutdown_tx = Some(shutdown_tx);
 
+    let metrics = self.metrics.clone();
     let configs = self.configs.clone();
     let reconnection_config = self.reconnection_config.clone();
     let health = self.health.clone();
@@ -544,6 +569,7 @@ impl SshManager {
               cancel.clone(),
               health.clone(),
               &has_ever_connected,
+              &metrics,
             ) => result,
         };
 
@@ -564,7 +590,11 @@ impl SshManager {
               &health,
               ChannelHealth::Reconnecting {
                 attempt: 1,
-                last_error: "SSH session ended".into(),
+                last_error: metrics
+                  .borrow()
+                  .snapshot()
+                  .last_disconnect
+                  .unwrap_or_else(|| "SSH session ended".into()),
               },
             );
             tokio::select! {
@@ -655,6 +685,7 @@ impl SshManager {
     cancel: CancellationToken,
     health: Vec<Arc<StdMutex<ChannelHealth>>>,
     has_ever_connected: &[AtomicBool],
+    metrics: &watch::Sender<Metrics>,
   ) -> Result<()> {
     let route = configs
       .first()
@@ -686,7 +717,11 @@ impl SshManager {
       );
       let health = health.clone();
       let cancel = cancel.clone();
-      async move { Self::establish_connection(configs, cancel, health, has_ever_connected).await }
+      let current = metrics.borrow().next_session();
+      metrics.send_replace(current.clone());
+      async move {
+        Self::establish_connection(configs, cancel, health, has_ever_connected, current).await
+      }
     })
     .retry(backoff)
     .when(AppError::is_retryable)
@@ -717,6 +752,7 @@ impl SshManager {
     cancel: CancellationToken,
     health: Vec<Arc<StdMutex<ChannelHealth>>>,
     has_ever_connected: &[AtomicBool],
+    metrics: Metrics,
   ) -> Result<()> {
     let route = configs
       .first()
@@ -748,6 +784,7 @@ impl SshManager {
       ended: Some(ended),
       slots: slots.clone(),
       reverse_tasks: JoinSet::new(),
+      metrics: metrics.clone(),
       session_cancel,
       channels: channel_names(configs),
       host: route.host.clone(),
@@ -804,6 +841,7 @@ impl SshManager {
       if matches!(&config.params, ChannelTypeParams::DirectTcpIp { .. }) {
         match bind_direct_tcpip_listener(config, channel_health).await {
           Ok(listener) => {
+            let metrics = metrics.clone();
             let slots = slots.clone();
             let session = session.clone();
             let config = config.clone();
@@ -811,7 +849,7 @@ impl SshManager {
             channel_tasks.spawn(async move {
               (
                 index,
-                run_direct_tcpip_listener(session, &config, cancel, listener, slots).await,
+                run_direct_tcpip_listener(session, &config, cancel, listener, slots, metrics).await,
               )
             });
           }
@@ -835,8 +873,11 @@ impl SshManager {
       ));
     }
 
+    let probe = metrics.probe(&session);
+    tokio::pin!(probe);
     loop {
       tokio::select! {
+        _ = &mut probe => unreachable!("probe runs for the session lifetime"),
         _ = cancel.cancelled() => {
           channel_tasks.shutdown().await;
           drop(jumps);
@@ -852,6 +893,7 @@ impl SshManager {
             Err(_) => AppError::SshConnection("SSH handler dropped".into()),
           };
           warn!(%error, "SSH session closed");
+          metrics.disconnected(&error);
           return established_session_outcome(error);
         }
         task = channel_tasks.join_next(), if !channel_tasks.is_empty() => {
@@ -876,6 +918,7 @@ impl SshManager {
             }
             Some(Ok((_, Err(error)))) => {
               channel_tasks.shutdown().await;
+              metrics.disconnected(&error);
               return established_session_outcome(error);
             }
             Some(Err(error)) => {
@@ -964,6 +1007,7 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
     .map(|value| value.clone())
     .unwrap_or(ChannelHealth::Stopped);
   ChannelStatus {
+    session: None,
     name: config.name.clone(),
     hostname: config.hostname.clone(),
     direction,
@@ -1439,8 +1483,8 @@ async fn authenticate_jump_publickey(
       ))
     })?;
   ensure_auth_succeeded(
-    authenticated.success(),
-    format!("Public-key auth rejected at ProxyJump '{}'", alias),
+    authenticated,
+    format!("Public key at ProxyJump '{}'", alias),
   )?;
   Ok(())
 }
@@ -1463,7 +1507,7 @@ where
         .map_err(|e| {
           AppError::SshAuthentication(format!("Password authentication failed: {}", e))
         })?;
-      ensure_auth_succeeded(authenticated.success(), "Password authentication rejected")?;
+      ensure_auth_succeeded(authenticated, "Password")?;
     }
     AuthConfig::Key {
       key_path,
@@ -1475,21 +1519,38 @@ where
         .authenticate_publickey(username, key)
         .await
         .map_err(|e| AppError::SshAuthentication(format!("Key authentication failed: {}", e)))?;
-      ensure_auth_succeeded(authenticated.success(), "Key authentication rejected")?;
+      ensure_auth_succeeded(authenticated, "Public key")?;
     }
   }
   Ok(())
 }
 
-fn ensure_auth_succeeded(
-  message_is_success: bool,
-  rejected_message: impl Into<String>,
-) -> Result<()> {
-  if message_is_success {
-    Ok(())
+fn ensure_auth_succeeded(result: client::AuthResult, method: impl std::fmt::Display) -> Result<()> {
+  let client::AuthResult::Failure {
+    remaining_methods,
+    partial_success,
+  } = result
+  else {
+    return Ok(());
+  };
+  let outcome = if partial_success {
+    "accepted, additional authentication required"
   } else {
-    Err(AppError::SshAuthentication(rejected_message.into()))
-  }
+    "rejected"
+  };
+  let methods = remaining_methods
+    .iter()
+    .map(<&str>::from)
+    .collect::<Vec<_>>()
+    .join(", ");
+  let methods = if methods.is_empty() {
+    "none advertised"
+  } else {
+    &methods
+  };
+  Err(AppError::SshAuthentication(format!(
+    "{method} {outcome}. Remaining methods: {methods}"
+  )))
 }
 
 /// Load an unencrypted private key for a jump hop. Surfaces a tailored error
@@ -1577,6 +1638,7 @@ async fn run_direct_tcpip_listener(
   cancel: CancellationToken,
   listener: TcpListener,
   slots: Arc<Semaphore>,
+  metrics: Metrics,
 ) -> Result<()> {
   let ChannelTypeParams::DirectTcpIp {
     dest_host,
@@ -1618,12 +1680,13 @@ async fn run_direct_tcpip_listener(
           continue;
         };
         let session = session.clone();
+        let metrics = metrics.clone();
         let name = config.name.clone();
         let host = dest_host.clone();
         let port = *dest_port;
         relays.spawn(async move {
           let _slot = slot;
-          relay_direct(&session, stream, &name, &host, port).await
+          relay_direct(&session, stream, &name, &host, port, &metrics).await
         });
       }
     }
@@ -1636,6 +1699,7 @@ async fn relay_direct(
   name: &str,
   host: &str,
   port: u16,
+  metrics: &Metrics,
 ) -> Result<()> {
   let open = session.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0);
   tokio::pin!(open);
@@ -1669,6 +1733,7 @@ async fn relay_direct(
       });
     }
   };
+  let _active = metrics.active_relay();
   {
     let writer = channel.make_writer();
     let mut tunnel = tokio::io::join(channel.make_reader(), writer);
@@ -1727,18 +1792,28 @@ mod tests {
   }
 
   #[test]
-  fn auth_success_helper_accepts_true() {
-    assert!(ensure_auth_succeeded(true, "password authentication rejected").is_ok());
-  }
-
-  #[test]
-  fn auth_success_helper_rejects_false() {
-    let err = ensure_auth_succeeded(false, "password authentication rejected").unwrap_err();
-    let msg = err.to_string();
-    assert!(
-      msg.contains("password authentication rejected"),
-      "expected rejected auth message, got: {msg}"
-    );
+  fn auth_result_reports_partial_and_rejected_methods() {
+    assert!(ensure_auth_succeeded(client::AuthResult::Success, "Password").is_ok());
+    for partial_success in [true, false] {
+      let mut remaining_methods = MethodSet::empty();
+      remaining_methods.push(MethodKind::KeyboardInteractive);
+      let error = ensure_auth_succeeded(
+        client::AuthResult::Failure {
+          remaining_methods,
+          partial_success,
+        },
+        "Public key at ProxyJump 'edge'",
+      )
+      .unwrap_err();
+      assert!(!error.is_retryable());
+      let message = error.to_string();
+      assert!(message.contains("edge") && message.contains("keyboard-interactive"));
+      assert_eq!(
+        message.contains("additional authentication required"),
+        partial_success
+      );
+      assert_eq!(message.contains("rejected"), !partial_success);
+    }
   }
 
   #[test]

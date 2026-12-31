@@ -377,6 +377,9 @@ pub fn print_channel_health_list(channels: &[ChannelStatus]) {
       endpoints,
       badge,
     );
+    if let Some(session) = &ch.session {
+      println!("      ↳ {session}");
+    }
     // Surface the failure cause on a second dim line — searching scrollback
     // for the matching `error` log lines is friction users shouldn't pay.
     let detail = match &ch.health {

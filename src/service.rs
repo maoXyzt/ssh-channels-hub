@@ -50,6 +50,33 @@ impl ChannelHealth {
   }
 }
 
+/// Terminal SSH session metrics shared by all connected channels on a route.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SessionDiagnostics {
+  pub active_relays: usize,
+  pub rtt_ms: Option<u64>,
+  pub algorithms: String,
+  pub last_disconnect: Option<String>,
+}
+
+impl std::fmt::Display for SessionDiagnostics {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(f, "Session · {} active · RTT ", self.active_relays)?;
+    match self.rtt_ms {
+      Some(ms) => write!(f, "{ms} ms")?,
+      None => write!(f, "—")?,
+    }
+    if !self.algorithms.is_empty() {
+      write!(f, " · {}", self.algorithms)?;
+    }
+    if let Some(reason) = &self.last_disconnect {
+      write!(f, " · Last disconnect: {reason}")?;
+    }
+    Ok(())
+  }
+}
+
 /// One row in `ServiceStatus.channels` — captures everything `status` and
 /// `--watch` need to render a channel without re-reading config.toml.
 #[derive(Debug, Clone)]
@@ -61,6 +88,7 @@ pub struct ChannelStatus {
   pub local: String,
   pub remote: String,
   pub health: ChannelHealth,
+  pub session: Option<SessionDiagnostics>,
 }
 
 /// Service manager that manages all SSH channels
