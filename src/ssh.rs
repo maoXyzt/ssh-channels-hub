@@ -15,11 +15,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+const MAX_SESSION_RELAYS: usize = 1024;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const EXHAUSTED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 // ponytail: one global permit favors server safety; use per-route semaphores if
@@ -192,8 +194,7 @@ impl client::Handler for JumpClientHandler {
   }
 }
 
-/// SSH client handler for direct-tcpip (local forwarding)
-#[derive(Clone)]
+/// Session-scoped owner of incoming relays and the disconnect notification.
 struct ClientHandler {
   channels: String,
   host: String,
@@ -201,6 +202,9 @@ struct ClientHandler {
   via: String,
   reverse_routes: watch::Receiver<ReverseRoutes>,
   session_cancel: CancellationToken,
+  ended: Option<oneshot::Sender<String>>,
+  slots: Arc<Semaphore>,
+  reverse_tasks: JoinSet<()>,
 }
 
 #[derive(Clone)]
@@ -384,6 +388,19 @@ impl client::Handler for ClientHandler {
     }
   }
 
+  async fn disconnected(
+    &mut self,
+    reason: client::DisconnectReason<Self::Error>,
+  ) -> std::result::Result<(), Self::Error> {
+    if let Some(ended) = self.ended.take() {
+      let _ = ended.send(format!("{reason:?}"));
+    }
+    match reason {
+      client::DisconnectReason::Error(error) => Err(error),
+      client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+    }
+  }
+
   async fn server_channel_open_forwarded_tcpip(
     &mut self,
     channel: russh::Channel<russh::client::Msg>,
@@ -394,14 +411,25 @@ impl client::Handler for ClientHandler {
     reply: client::ChannelOpenHandle,
     _session: &mut russh::client::Session,
   ) -> std::result::Result<(), Self::Error> {
+    while let Some(result) = self.reverse_tasks.try_join_next() {
+      if let Err(error) = result {
+        warn!(%error, "Reverse relay task failed");
+      }
+    }
+    let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+      reply.reject(ChannelOpenFailure::ResourceShortage).await;
+      return Ok(());
+    };
     // russh may dispatch a channel before tcpip_forward's caller resumes.
     // Wait outside the event loop until registration succeeds or setup ends.
     let mut routes = self.reverse_routes.clone();
     let cancel = self.session_cancel.clone();
     let address = connected_address.to_owned();
-    tokio::spawn(async move {
+    self.reverse_tasks.spawn(async move {
+      let _slot = slot;
       let destination = tokio::select! {
         _ = cancel.cancelled() => return,
+        _ = tokio::time::sleep(OPEN_TIMEOUT) => None,
         result = routes.wait_for(|map| map.contains_key(&connected_port)) =>
           result.ok().and_then(|map| map.get(&connected_port).cloned()),
       };
@@ -708,7 +736,12 @@ impl SshManager {
     let (route_tx, reverse_routes) = watch::channel(HashMap::new());
     let session_cancel = cancel.child_token();
     let _session_guard = session_cancel.clone().drop_guard();
+    let slots = Arc::new(Semaphore::new(MAX_SESSION_RELAYS));
+    let (ended, mut disconnected) = oneshot::channel();
     let handler = ClientHandler {
+      ended: Some(ended),
+      slots: slots.clone(),
+      reverse_tasks: JoinSet::new(),
       session_cancel,
       channels: channel_names(configs),
       host: route.host.clone(),
@@ -765,13 +798,14 @@ impl SshManager {
       if matches!(&config.params, ChannelTypeParams::DirectTcpIp { .. }) {
         match bind_direct_tcpip_listener(config, channel_health).await {
           Ok(listener) => {
+            let slots = slots.clone();
             let session = session.clone();
             let config = config.clone();
             let cancel = cancel.clone();
             channel_tasks.spawn(async move {
               (
                 index,
-                run_direct_tcpip_listener(session, &config, cancel, listener).await,
+                run_direct_tcpip_listener(session, &config, cancel, listener, slots).await,
               )
             });
           }
@@ -795,8 +829,6 @@ impl SshManager {
       ));
     }
 
-    let mut session_check = tokio::time::interval(Duration::from_millis(500));
-    session_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
       tokio::select! {
         _ = cancel.cancelled() => {
@@ -804,13 +836,11 @@ impl SshManager {
           drop(jumps);
           return Ok(());
         }
-        _ = session_check.tick() => {
-          if session.is_closed() {
-            channel_tasks.shutdown().await;
-            return established_session_outcome(AppError::SshConnection(
-              "SSH session closed".into(),
-            ));
-          }
+        reason = &mut disconnected => {
+          channel_tasks.shutdown().await;
+          let reason = reason.unwrap_or_else(|_| "SSH handler dropped".into());
+          warn!(%reason, "SSH session closed");
+          return established_session_outcome(AppError::SshConnection(reason));
         }
         task = channel_tasks.join_next(), if !channel_tasks.is_empty() => {
           match task {
@@ -1073,6 +1103,7 @@ fn map_tcpip_forward_error(error: russh::Error, has_ever_connected: bool) -> App
 /// for this host. Strict verification still happens in the client handler.
 fn make_client_config(host: &str, port: u16) -> Arc<russh::client::Config> {
   let mut config = russh::client::Config::default();
+  config.max_channels = MAX_SESSION_RELAYS;
   config.keepalive_interval = Some(Duration::from_secs(15));
   config.keepalive_max = 3;
 
@@ -1533,6 +1564,7 @@ async fn run_direct_tcpip_listener(
   config: &ChannelConfig,
   cancel: CancellationToken,
   listener: TcpListener,
+  slots: Arc<Semaphore>,
 ) -> Result<()> {
   let ChannelTypeParams::DirectTcpIp {
     dest_host,
@@ -1545,67 +1577,87 @@ async fn run_direct_tcpip_listener(
     ));
   };
 
+  // Dropping this listener aborts every in-flight open and established relay.
+  let mut relays = JoinSet::new();
   loop {
     tokio::select! {
-        _ = cancel.cancelled() => {
-            info!(channel = %config.name, "Listener cancelled");
-            return Ok(());
+      biased;
+      _ = cancel.cancelled() => {
+        relays.shutdown().await;
+        return Ok(());
+      }
+      Some(result) = relays.join_next(), if !relays.is_empty() => {
+        match result {
+          Ok(result) => result?,
+          Err(error) => warn!(%error, "Direct relay task failed"),
         }
-        accept_result = listener.accept() => {
-            let (mut stream, peer_addr) = match accept_result {
-                Ok(x) => x,
-                Err(e) => {
-                    error!(channel = %config.name, error = ?e, "Accept failed");
-                    continue;
-                }
-            };
-            let channel_name = config.name.clone();
-            let dest_host = dest_host.clone();
-            let dest_port = *dest_port;
-            match session.channel_open_direct_tcpip(
-                &dest_host,
-                dest_port as u32,
-                "127.0.0.1",
-                0u32,
-            ).await {
-                Ok(channel) => {
-                    debug!(
-                        channel = %channel_name,
-                        peer = %peer_addr,
-                        dest = %format!("{}:{}", dest_host, dest_port),
-                        "Direct TCP/IP channel opened for connection"
-                    );
-                    let mut channel_stream = channel.into_stream();
-                    tokio::spawn(async move {
-                        if let Err(e) =
-                            tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await
-                        {
-                            debug!(channel = %channel_name, error = ?e, "Relay ended");
-                        }
-                    });
-                }
-                Err(e @ Error::ChannelOpenFailure(_)) => {
-                    error!(
-                        channel = %channel_name,
-                        peer = %peer_addr,
-                        error = ?e,
-                        "Channel open refused by server (connection alive)"
-                    );
-                }
-                Err(e) => {
-                    error!(
-                        channel = %channel_name,
-                        error = ?e,
-                        "SSH session dead detected via channel_open, triggering reconnection"
-                    );
-                    return Err(AppError::SshConnection(
-                        format!("SSH session dead: {}", e)
-                    ));
-                }
-            }
-        }
+      }
+      accepted = listener.accept() => {
+        let (stream, peer) = match accepted {
+          Ok(pair) => pair,
+          Err(error) => {
+            warn!(channel = %config.name, %error, "Accept failed");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+          }
+        };
+        let Ok(slot) = slots.clone().try_acquire_owned() else {
+          warn!(channel = %config.name, %peer, "SSH session relay limit reached");
+          continue;
+        };
+        let session = session.clone();
+        let name = config.name.clone();
+        let host = dest_host.clone();
+        let port = *dest_port;
+        relays.spawn(async move {
+          let _slot = slot;
+          relay_direct(&session, stream, &name, &host, port).await
+        });
+      }
     }
   }
+}
+
+async fn relay_direct(
+  session: &client::Handle<ClientHandler>,
+  mut stream: TcpStream,
+  name: &str,
+  host: &str,
+  port: u16,
+) -> Result<()> {
+  let open = session.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0);
+  tokio::pin!(open);
+  let mut channel = match tokio::time::timeout(OPEN_TIMEOUT, &mut open).await {
+    Ok(Ok(channel)) => channel,
+    Ok(Err(Error::ChannelOpenFailure(reason))) => {
+      warn!(channel = name, ?reason, "Server refused direct channel");
+      return Ok(());
+    }
+    Ok(Err(error)) => {
+      return Err(AppError::SshConnection(format!(
+        "Channel open failed: {error}"
+      )));
+    }
+    Err(_) => {
+      drop(stream);
+      warn!(channel = name, "Direct channel open timed out");
+      // SSH has no cancel-open request. Retain the slot until the peer answers
+      // so late confirmations can be closed and pending opens stay bounded.
+      if let Ok(channel) = open.await {
+        let _ = channel.close().await;
+      }
+      return Ok(());
+    }
+  };
+  {
+    let writer = channel.make_writer();
+    let mut tunnel = tokio::io::join(channel.make_reader(), writer);
+    if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut tunnel).await {
+      debug!(channel = name, %error, "Direct relay ended");
+    }
+  }
+  let _ = channel.close().await;
+  Ok(())
 }
 
 #[cfg(test)]

@@ -135,6 +135,8 @@ mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # optional, de
 - `local->remote` (≈ `ssh -L`): this machine listens on `local`; the server dials `remote` for each connection.
 - `remote->local` (≈ `ssh -R`): the server listens on `remote`. This machine connects to `local` or to the destination requested by the proxy client.
 
+Each shared SSH session handles up to 1024 concurrent relays across both directions. Local clients wait up to 15 seconds for a direct channel to open.
+
 For `remote->local`, omit `local` and set `mode` to `socks5` (TCP CONNECT), `http` (HTTP/1.1 and HTTPS via CONNECT), or `mixed` (both on one port). Replace the old `local = "socks5"` with `mode = "socks5"`. These proxies have no authentication. Bind to loopback on a trusted server. See [shell, Git, pip and npm examples](examples/README.md#http--mixed).
 
 Endpoints accept:

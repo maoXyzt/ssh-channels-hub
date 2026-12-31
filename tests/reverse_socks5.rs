@@ -5,13 +5,16 @@ use russh::server::{self, Auth, Handle, Session};
 use std::{fs, sync::Arc, time::Duration};
 use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
-  net::TcpListener,
+  net::{TcpListener, TcpStream},
   process::Command,
   sync::{mpsc, oneshot},
   time::timeout,
 };
 
+type DirectOpen = (russh::Channel<server::Msg>, server::ChannelOpenHandle);
+
 struct Server {
+  direct: mpsc::Sender<DirectOpen>,
   ready: Option<oneshot::Sender<Handle>>,
   closed: mpsc::Sender<russh::ChannelId>,
 }
@@ -22,6 +25,22 @@ impl server::Handler for Server {
   async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
     assert_eq!((user, password), ("test", "fixture"));
     Ok(Auth::Accept)
+  }
+
+  async fn channel_open_direct_tcpip(
+    &mut self,
+    channel: russh::Channel<server::Msg>,
+    _: &str,
+    _: u32,
+    _: &str,
+    _: u32,
+    reply: server::ChannelOpenHandle,
+    _: &mut Session,
+  ) -> Result<(), Self::Error> {
+    self
+      .direct
+      .try_send((channel, reply))
+      .map_err(|_| russh::Error::SendError)
   }
 
   async fn channel_close(
@@ -51,14 +70,21 @@ impl server::Handler for Server {
   }
 }
 
-async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout: bool) {
+async fn exercise(
+  ssh: &TcpListener,
+  config: Arc<server::Config>,
+  check_timeout: bool,
+  local_port: u16,
+) {
   let (socket, _) = ssh.accept().await.unwrap();
   let (tx, rx) = oneshot::channel();
   let (closed, mut events) = mpsc::channel(4);
+  let (direct, mut opens) = mpsc::channel(3);
   let _session = server::run_stream(
     config,
     socket,
     Server {
+      direct,
       ready: Some(tx),
       closed,
     },
@@ -172,17 +198,44 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
       Some(proxy_id)
     );
   }
+  // Delay the first confirmation. A second open must still reach the server.
+  let addr = ("127.0.0.1", local_port);
+  let mut first = TcpStream::connect(addr).await.unwrap();
+  let (_pending, reply) = opens.recv().await.unwrap();
+  let mut second = TcpStream::connect(addr).await.unwrap();
+  let (channel, accept) = timeout(Duration::from_secs(3), opens.recv())
+    .await
+    .unwrap()
+    .unwrap();
+  accept.accept().await;
+  let mut remote = channel.into_stream();
+  reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+  assert_eq!(first.read(&mut bytes).await.unwrap(), 0);
+  second.write_all(b"ok").await.unwrap();
+  remote.read_exact(&mut bytes).await.unwrap();
+  assert_eq!(bytes, *b"ok");
+  let mut pending = TcpStream::connect(addr).await.unwrap();
+  let _unanswered = opens.recv().await.unwrap();
+
   handle
     .disconnect(russh::Disconnect::ByApplication, "test".into(), "en".into())
     .await
     .unwrap();
   assert_eq!(target.read(&mut bytes).await.unwrap(), 0);
+  assert_eq!(pending.read(&mut bytes).await.unwrap(), 0);
+  assert_eq!(second.read(&mut bytes).await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn mixed_proxy_survives_ssh_reconnect() {
   let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = ssh.local_addr().unwrap().port();
+  let local_port = TcpListener::bind("127.0.0.1:0")
+    .await
+    .unwrap()
+    .local_addr()
+    .unwrap()
+    .port();
   let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
   let home = std::env::temp_dir().join(format!("sch-test-{}-{port}", std::process::id()));
   fs::create_dir(&home).unwrap();
@@ -202,7 +255,8 @@ async fn mixed_proxy_survives_ssh_reconnect() {
   .unwrap();
   fs::write(
     home.join("config.toml"),
-    r#"
+    format!(
+      r#"
 [web]
 enabled = false
 [auth.fixture]
@@ -213,7 +267,14 @@ hostname = "fixture"
 direction = "remote->local"
 mode = "mixed"
 remote = "1080"
-"#,
+[[channels]]
+name = "direct"
+hostname = "fixture"
+direction = "local->remote"
+local = "127.0.0.1:{local_port}"
+remote = "80"
+"#
+    ),
   )
   .unwrap();
   let mut config = server::Config::default();
@@ -227,8 +288,8 @@ remote = "1080"
     .spawn()
     .unwrap();
   let result = timeout(Duration::from_secs(35), async {
-    exercise(&ssh, config.clone(), false).await;
-    exercise(&ssh, config, true).await;
+    exercise(&ssh, config.clone(), false, local_port).await;
+    exercise(&ssh, config, true, local_port).await;
   })
   .await;
   child.kill().await.unwrap();
