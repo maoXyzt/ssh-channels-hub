@@ -133,6 +133,8 @@ mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # 可选，默
 - **`local->remote`**（≈ `ssh -L`）：本机监听 `local`，新连接由服务器转发到 `remote`。
 - **`remote->local`**（≈ `ssh -R`）：服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
 
+每个共享 SSH 会话双向合计最多同时转发 1024 条连接。正向转发时，本地客户端等待通道建立的时间上限为 15 秒。
+
 在 `remote->local` 下使用内置代理时，省略 `local`，将 `mode` 设为 `socks5`（TCP CONNECT）、`http`（HTTP/1.1 和 HTTPS CONNECT）或 `mixed`（同一端口支持两种协议）。旧配置请将 `local = "socks5"` 替换为 `mode = "socks5"`。代理无认证，请在可信服务器上使用回环监听。参见[远端环境变量及 Git、pip、npm 用法](examples/README-zh.md#http--mixed)。
 
 Endpoint 接受以下写法：

@@ -96,7 +96,11 @@ WebSocket bytes bidirectionally after a successful upgrade.
 
 - Each SSH route group runs in its own Tokio task.
 - Compatible channels share one SSH session; accepted TCP connections use child
-  tasks.
+  tasks. Disconnect notifications replace session polling. Each session admits
+  up to 1024 concurrent relays across both directions. Direct opens run in
+  parallel. After 15 seconds the local socket closes, but an unanswered open
+  keeps its slot for up to 45 more seconds to close late confirmations.
+  A peer that still fails to finish the request triggers route recovery.
 - A global permit serializes SSH handshakes to avoid reconnection storms.
 - `CancellationToken` coordinates process, IPC, Web, manager, and listener
   shutdown.
@@ -234,6 +238,8 @@ HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 
 - 每个 SSH 路由组在独立 Tokio 任务中运行。
 - 兼容 channels 共享一个 SSH session；接受的 TCP 连接使用子任务。
+  通过断线通知触发恢复。每个 session 的双向转发合计最多 1024 条并发连接。
+  正向通道并行建立，等待 15 秒后关闭本地连接，未获响应的请求再保留名额最多 45 秒，以关闭迟到的通道。若仍无法完成请求，则恢复该路由。
 - 全局 permit 串行执行 SSH 握手，避免重连风暴。
 - `CancellationToken` 协调进程、IPC、Web、manager 和 listener 的关闭。
 - Mutex 只保护短暂的服务和健康状态更新，不跨网络 `.await` 持有。

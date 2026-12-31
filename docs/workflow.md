@@ -95,8 +95,9 @@ Bind local TcpListener
   -> close the SSH channel when the stream ends
 ```
 
-Each accepted TCP connection gets its own SSH channel while sharing the route's
-SSH session.
+Direct opens run concurrently. Both directions share 1024 slots per SSH session.
+Excess connections are rejected. A direct open times out after 15 seconds.
+Late replies are drained for up to 45 more seconds before route recovery.
 
 #### `remote->local` (`ssh -R`)
 
@@ -247,7 +248,7 @@ SshManager::start
   -> stream 结束时关闭 SSH channel
 ```
 
-每个 TCP 连接使用独立 SSH channel，但共享该路由的 SSH session。
+正向通道并行建立，双向共用每会话 1024 个名额，超额连接会被拒绝。正向建连超时为 15 秒，超时后再等待最多 45 秒处理迟到的响应，仍无响应则恢复该路由。
 
 #### `remote->local`（`ssh -R`）
 
