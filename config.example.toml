@@ -12,7 +12,8 @@
 
 # --- Reconnection settings (documented defaults; uncomment fields to override) ---
 [reconnection]
-# max_retries = 0                       # default: 0 = unlimited
+# max_retries = 0                       # default: 0 = no count limit
+# max_total_delay_secs = 120             # optional sleep budget per cycle, including jitter
 # initial_delay_secs = 1                 # default: 1 second
 # max_delay_secs = 30                    # default: 30 seconds
 # use_exponential_backoff = true         # default: true

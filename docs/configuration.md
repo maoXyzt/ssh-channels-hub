@@ -222,10 +222,13 @@ Explicit `ProxyJump` takes precedence over `ProxyCommand`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `max_retries` | u32 | 0 | Maximum retries per cycle; 0 means unlimited |
+| `max_retries` | u32 | 0 | Maximum retries per cycle; 0 means no count limit |
+| `max_total_delay_secs` | u64 | omitted | Per-cycle sleep budget in seconds, including jitter |
 | `initial_delay_secs` | u64 | 1 | Delay before the first retry |
 | `max_delay_secs` | u64 | 30 | Maximum delay between retries |
 | `use_exponential_backoff` | bool | true | Exponential backoff or fixed interval |
+
+Optional `max_total_delay_secs` limits scheduled retry sleeps per cycle, including jitter. Connection time and outer recovery delays are excluded. Omit it for no time limit. Zero allows only the initial attempt in each cycle. If the next delay would exceed the budget, recovery moves to the outer backoff even when `max_retries = 0`.
 
 Normal retries include jitter. After a finite retry cycle is exhausted, a
 second jittered exponential backoff, capped at 60 seconds before jitter, starts a new cycle.
@@ -740,10 +743,13 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
-| `max_retries` | u32 | 0 | 每轮最大重试次数，0 = 单轮无限 |
+| `max_retries` | u32 | 0 | 每轮最大重试次数，0 = 不限次数 |
+| `max_total_delay_secs` | u64 | 未设置 | 每轮累计等待秒数，包含抖动 |
 | `initial_delay_secs` | u64 | 1 | 第一次重试前的延迟 |
 | `max_delay_secs` | u64 | 30 | 重试之间的最大延迟 |
 | `use_exponential_backoff` | bool | true | 指数退避(true) / 固定间隔(false) |
+
+可选的 `max_total_delay_secs` 限制每轮累计重试等待时间，包含抖动，不含建连时间和外层退避。省略时不限制时间，设为 0 时每轮只尝试初次连接。即使 `max_retries = 0`，下一次等待将超出预算时也会进入外层退避。
 
 每次普通重试都带 jitter。有限重试轮次耗尽后不会每秒重新开始，而是进入另一层带 jitter 的指数退避，基础延迟上限为 60 秒，再启动新一轮。session 成功建立后连续失败次数和外层退避都会重置。进程内 SSH 握手会串行执行，避免多个连接同时冲击服务器。
 

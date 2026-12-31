@@ -203,7 +203,7 @@ Host private-server
 
 `127.0.0.1:18080 → SSH → my-server:80`
 
-`reconnection.toml` 设置初始延迟 2 秒、退避上限 20 秒。五次重试后，外层恢复循环仍会继续。将它复制为 `my-tunnel.toml` 并启动后，在另一个本机终端运行 `ssh-channels-hub status -c my-tunnel.toml --watch`。网络恢复后，再用 `curl http://127.0.0.1:18080` 验证。
+`reconnection.toml` 设置初始延迟 2 秒、退避上限 20 秒。达到五次重试或下一次等待会使累计等待超过 55 秒时，进入外层恢复循环。将它复制为 `my-tunnel.toml` 并启动后，在另一个本机终端运行 `ssh-channels-hub status -c my-tunnel.toml --watch`。网络恢复后，再用 `curl http://127.0.0.1:18080` 验证。
 
 组合示例时，将各个 `[[channels]]` 段放入同一文件，保持名称唯一并避免监听冲突。全局 `[reconnection]` 和 `[web]` 各保留一份，放在所有通道前面，适用于整个进程。
 

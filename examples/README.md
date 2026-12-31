@@ -203,7 +203,7 @@ In `multiple-channels.toml` the first two channels share one SSH session to `my-
 
 `127.0.0.1:18080 → SSH → my-server:80`
 
-`reconnection.toml` sets a 2-second initial delay and a 20-second backoff cap. The outer recovery loop continues after five retries. After starting the copy named `my-tunnel.toml`, run `ssh-channels-hub status -c my-tunnel.toml --watch` in another local terminal. Check `curl http://127.0.0.1:18080` after connectivity returns.
+`reconnection.toml` sets a 2-second initial delay and a 20-second backoff cap. The outer loop resumes after five retries or before the next sleep would exceed 55 seconds of total waiting, whichever comes first. After starting the copy named `my-tunnel.toml`, run `ssh-channels-hub status -c my-tunnel.toml --watch` in another local terminal. Check `curl http://127.0.0.1:18080` after connectivity returns.
 
 To combine examples, copy their `[[channels]]` blocks into one file. Keep names unique and avoid conflicting listeners. Put a single copy of each global section, `[reconnection]` and `[web]`, before the channels. They apply to the entire process.
 

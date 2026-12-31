@@ -129,7 +129,8 @@ Retryable connection/session failure
   -> rebuild the session and all channel services
 ```
 
-`max_retries = 0` retries indefinitely within one cycle. After a finite cycle
+`max_retries = 0` removes the count limit. The optional `max_total_delay_secs`
+budget resets per cycle and includes jitter but excludes connection time. After a finite cycle
 is exhausted, recovery continues with a second jittered exponential backoff
 capped at 60 seconds before jitter. A successful session resets both levels.
 
@@ -278,7 +279,7 @@ HTTPS 上游发起流式 HTTP/1.1 请求，并在成功升级后双向转发 Web
   -> 重建 session 和全部 channel 服务
 ```
 
-`max_retries = 0` 表示单轮无限重试。有限轮次耗尽后，使用基础延迟最高 60 秒的第二层
+`max_retries = 0` 表示不限次数。可选的 `max_total_delay_secs` 按轮重置，包含抖动，不含建连耗时。有限轮次耗尽后，使用基础延迟最高 60 秒的第二层
 jitter 指数退避继续恢复；session 成功后两层状态都会重置。
 
 认证、主机密钥和永久 channel 错误会标记为 `Failed`，不自动重试。
