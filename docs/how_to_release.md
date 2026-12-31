@@ -402,7 +402,7 @@ git-cliff 只识别 conventional commits 前缀(见 §3.1)。检查那段时间�
 
 #### CI `lint` 因 clippy 新规则突然挂了
 
-工具链 pin 在 `dtolnay/rust-toolchain@1.91`，clippy 规则不会无声跟着 stable 走。如果挂了，要么修代码，要么在 `Cargo.toml` 的 `[lints]` 或源码里加局部 `#[allow(...)]`。**不要** 把 `-D warnings` 改成 `-W warnings` 来绕过。
+工具链 pin 在 `dtolnay/rust-toolchain@1.101.0`，clippy 规则不会无声跟着 stable 走。如果挂了，要么修代码，要么在 `Cargo.toml` 的 `[lints]` 或源码里加局部 `#[allow(...)]`。**不要** 把 `-D warnings` 改成 `-W warnings` 来绕过。
 
 #### `publish-pypi` job 报 `invalid-publisher` / 401
 

@@ -1,7 +1,7 @@
 //! Run the real client against a local SSH server with an isolated known_hosts.
 #![cfg(unix)]
+use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{self, Auth, Handle, Session};
-use russh_keys::{PublicKeyBase64, key::KeyPair};
 use std::{fs, sync::Arc, time::Duration};
 use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
@@ -16,7 +16,6 @@ struct Server {
   closed: mpsc::Sender<russh::ChannelId>,
 }
 
-#[async_trait::async_trait]
 impl server::Handler for Server {
   type Error = russh::Error;
 
@@ -184,7 +183,7 @@ async fn exercise(ssh: &TcpListener, config: Arc<server::Config>, check_timeout:
 async fn mixed_proxy_survives_ssh_reconnect() {
   let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = ssh.local_addr().unwrap().port();
-  let key = KeyPair::generate_ed25519().unwrap();
+  let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
   let home = std::env::temp_dir().join(format!("sch-test-{}-{port}", std::process::id()));
   fs::create_dir(&home).unwrap();
   fs::create_dir(home.join(".ssh")).unwrap();
@@ -196,8 +195,8 @@ async fn mixed_proxy_survives_ssh_reconnect() {
   fs::write(
     home.join(".ssh/known_hosts"),
     format!(
-      "[127.0.0.1]:{port} ssh-ed25519 {}\n",
-      key.public_key_base64()
+      "[127.0.0.1]:{port} {}\n",
+      key.public_key().to_openssh().unwrap()
     ),
   )
   .unwrap();
@@ -217,10 +216,9 @@ remote = "1080"
 "#,
   )
   .unwrap();
-  let config = Arc::new(server::Config {
-    keys: vec![key],
-    ..Default::default()
-  });
+  let mut config = server::Config::default();
+  config.keys.push(key);
+  let config = Arc::new(config);
   let mut child = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
     .env("HOME", &home)
     .current_dir(&home)

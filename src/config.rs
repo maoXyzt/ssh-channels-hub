@@ -1065,7 +1065,7 @@ pub fn check_jump_preflight(
       if let Some(path) = existing_known_hosts
         && seen_hosts.insert(host_key)
       {
-        let lookup = russh_keys::known_host_keys_path(&hop.host, hop.port, path);
+        let lookup = russh::keys::known_hosts::known_host_keys_path(&hop.host, hop.port, path);
         match lookup {
           Ok(v) if v.is_empty() => {
             report.warnings.push(format!(

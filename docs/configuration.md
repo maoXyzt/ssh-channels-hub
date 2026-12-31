@@ -228,7 +228,7 @@ Explicit `ProxyJump` takes precedence over `ProxyCommand`.
 | `use_exponential_backoff` | bool | true | Exponential backoff or fixed interval |
 
 Normal retries include jitter. After a finite retry cycle is exhausted, a
-second jittered exponential backoff, capped at 60 seconds, starts a new cycle.
+second jittered exponential backoff, capped at 60 seconds before jitter, starts a new cycle.
 A successful session resets both counters. SSH handshakes are serialized within
 the process to avoid reconnection storms.
 
@@ -745,7 +745,7 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 | `max_delay_secs` | u64 | 30 | 重试之间的最大延迟 |
 | `use_exponential_backoff` | bool | true | 指数退避(true) / 固定间隔(false) |
 
-每次普通重试都带 jitter。有限重试轮次耗尽后不会每秒重新开始，而是进入另一层带 jitter 的指数退避，上限为 60 秒，再启动新一轮。session 成功建立后连续失败次数和外层退避都会重置。进程内 SSH 握手会串行执行，避免多个连接同时冲击服务器。
+每次普通重试都带 jitter。有限重试轮次耗尽后不会每秒重新开始，而是进入另一层带 jitter 的指数退避，基础延迟上限为 60 秒，再启动新一轮。session 成功建立后连续失败次数和外层退避都会重置。进程内 SSH 握手会串行执行，避免多个连接同时冲击服务器。
 
 #### 3.6 `[web]`
 
