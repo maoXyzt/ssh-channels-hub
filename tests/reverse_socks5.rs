@@ -201,7 +201,7 @@ async fn exercise(
   // Delay the first confirmation. A second open must still reach the server.
   let addr = ("127.0.0.1", local_port);
   let mut first = TcpStream::connect(addr).await.unwrap();
-  let (_pending, reply) = opens.recv().await.unwrap();
+  let (delayed, reply) = opens.recv().await.unwrap();
   let mut second = TcpStream::connect(addr).await.unwrap();
   let (channel, accept) = timeout(Duration::from_secs(3), opens.recv())
     .await
@@ -209,8 +209,20 @@ async fn exercise(
     .unwrap();
   accept.accept().await;
   let mut remote = channel.into_stream();
-  reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-  assert_eq!(first.read(&mut bytes).await.unwrap(), 0);
+  if check_timeout {
+    assert_eq!(
+      timeout(Duration::from_secs(19), first.read(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap(),
+      0
+    );
+    reply.accept().await;
+    assert_eq!(events.recv().await, Some(delayed.id()));
+  } else {
+    reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+    assert_eq!(first.read(&mut bytes).await.unwrap(), 0);
+  }
   second.write_all(b"ok").await.unwrap();
   remote.read_exact(&mut bytes).await.unwrap();
   assert_eq!(bytes, *b"ok");
@@ -287,7 +299,7 @@ remote = "80"
     .kill_on_drop(true)
     .spawn()
     .unwrap();
-  let result = timeout(Duration::from_secs(35), async {
+  let result = timeout(Duration::from_secs(55), async {
     exercise(&ssh, config.clone(), false, local_port).await;
     exercise(&ssh, config, true, local_port).await;
   })

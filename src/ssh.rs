@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
 const MAX_SESSION_RELAYS: usize = 1024;
+const LATE_REPLY_GRACE: Duration = Duration::from_secs(45);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const EXHAUSTED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
@@ -202,7 +203,7 @@ struct ClientHandler {
   via: String,
   reverse_routes: watch::Receiver<ReverseRoutes>,
   session_cancel: CancellationToken,
-  ended: Option<oneshot::Sender<String>>,
+  ended: Option<oneshot::Sender<client::DisconnectReason<russh::Error>>>,
   slots: Arc<Semaphore>,
   reverse_tasks: JoinSet<()>,
 }
@@ -226,7 +227,12 @@ impl ReverseDestination {
       ReverseTarget::Tcp {
         local_host,
         local_port,
-      } => TcpStream::connect((local_host.as_str(), *local_port)).await,
+      } => tokio::time::timeout(
+        OPEN_TIMEOUT,
+        TcpStream::connect((local_host.as_str(), *local_port)),
+      )
+      .await
+      .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?,
       ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Expected a fixed TCP destination",
@@ -393,12 +399,9 @@ impl client::Handler for ClientHandler {
     reason: client::DisconnectReason<Self::Error>,
   ) -> std::result::Result<(), Self::Error> {
     if let Some(ended) = self.ended.take() {
-      let _ = ended.send(format!("{reason:?}"));
+      let _ = ended.send(reason);
     }
-    match reason {
-      client::DisconnectReason::Error(error) => Err(error),
-      client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
-    }
+    Ok(())
   }
 
   async fn server_channel_open_forwarded_tcpip(
@@ -838,9 +841,15 @@ impl SshManager {
         }
         reason = &mut disconnected => {
           channel_tasks.shutdown().await;
-          let reason = reason.unwrap_or_else(|_| "SSH handler dropped".into());
-          warn!(%reason, "SSH session closed");
-          return established_session_outcome(AppError::SshConnection(reason));
+          let error = match reason {
+            Ok(client::DisconnectReason::Error(error)) => map_ssh_connect_error(
+              "SSH session closed".into(), &route.host, route.port, None, error),
+            Ok(client::DisconnectReason::ReceivedDisconnect(info)) =>
+              AppError::SshConnection(format!("Peer disconnected: {:?}", info.reason_code)),
+            Err(_) => AppError::SshConnection("SSH handler dropped".into()),
+          };
+          warn!(%error, "SSH session closed");
+          return established_session_outcome(error);
         }
         task = channel_tasks.join_next(), if !channel_tasks.is_empty() => {
           match task {
@@ -1643,10 +1652,18 @@ async fn relay_direct(
       warn!(channel = name, "Direct channel open timed out");
       // SSH has no cancel-open request. Retain the slot until the peer answers
       // so late confirmations can be closed and pending opens stay bounded.
-      if let Ok(channel) = open.await {
-        let _ = channel.close().await;
-      }
-      return Ok(());
+      // A peer that never completes the protocol must not exhaust all slots.
+      return tokio::time::timeout(LATE_REPLY_GRACE, async {
+        if let Ok(channel) = open.await {
+          let _ = channel.close().await;
+        }
+      })
+      .await
+      .map_err(|_| {
+        AppError::SshConnection(format!(
+          "No channel-open completion for {name} after timeout grace period"
+        ))
+      });
     }
   };
   {
