@@ -1,3 +1,5 @@
+mod jump_stream;
+
 use crate::config::{
   AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, JumpHopConfig,
   ReconnectionConfig,
@@ -7,6 +9,7 @@ use crate::http_gateway::HttpGateway;
 use crate::service::{ChannelHealth, ChannelStatus};
 use crate::ssh_config;
 use backon::{BackoffBuilder, ExponentialBuilder, Retryable};
+use jump_stream::JumpStream;
 use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::*;
 use std::collections::HashMap;
@@ -1281,7 +1284,7 @@ where
             prev_alias, hop.alias, e
           ))
         })?;
-      let stream = channel.into_stream();
+      let stream = JumpStream::new(channel.into_stream());
       russh::client::connect_stream(russh_cfg.clone(), stream, handler)
         .await
         .map_err(|error| {
@@ -1343,7 +1346,7 @@ where
           prev_alias, e
         ))
       })?;
-    let stream = channel.into_stream();
+    let stream = JumpStream::new(channel.into_stream());
     russh::client::connect_stream(russh_cfg, stream, terminal_handler)
       .await
       .map_err(|error| {
