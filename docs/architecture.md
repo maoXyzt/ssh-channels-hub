@@ -94,6 +94,8 @@ WebSocket bytes bidirectionally after a successful upgrade.
 
 ### 5. Concurrency and state
 
+Each terminal session probes SSH RTT after setup and 30 seconds after the previous probe completes. A five-second timeout clears the sample without triggering recovery. Only one ping can be outstanding. Relay guards count live forwards only. The key exchange callback records algorithm names and ignores the secret.
+
 - Each SSH route group runs in its own Tokio task.
 - Compatible channels share one SSH session; accepted TCP connections use child
   tasks. Disconnect notifications replace session polling. Each session admits
@@ -235,6 +237,8 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 
 ### 5. 并发与状态
+
+目标 SSH 会话就绪后探测一次往返延迟，每次响应后间隔 30 秒再次探测，同时最多保留一个请求。等待 5 秒仍无响应时清空样本，不触发重连。计数只包含正在转发的连接。密钥交换回调只记录算法名称，忽略共享密钥。
 
 - 每个 SSH 路由组在独立 Tokio 任务中运行。
 - 兼容 channels 共享一个 SSH session；接受的 TCP 连接使用子任务。

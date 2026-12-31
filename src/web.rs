@@ -272,6 +272,7 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
       })
       .unwrap_or_default();
     let detail = detail
+      .or_else(|| channel.session.as_ref().map(ToString::to_string))
       .map(|value| {
         format!(
           "<small class=\"health-detail\">{}</small>",
@@ -406,6 +407,12 @@ mod tests {
       state: ServiceState::Running,
       channels: vec![
         ChannelStatus {
+          session: Some(crate::service::SessionDiagnostics {
+            active_relays: 2,
+            rtt_ms: Some(42),
+            kex: "<fixture>".into(),
+            ..Default::default()
+          }),
           name: "web <prod>".into(),
           hostname: "prod <ssh>".into(),
           mode: ChannelMode::Tcp,
@@ -415,6 +422,7 @@ mod tests {
           health: ChannelHealth::Connected,
         },
         ChannelStatus {
+          session: None,
           name: "reverse".into(),
           hostname: "edge-gateway".into(),
           mode: ChannelMode::Tcp,
@@ -436,6 +444,7 @@ mod tests {
       },
     );
     assert!(page.contains("web &lt;prod&gt;"));
+    assert!(page.contains("2 active · RTT 42 ms · KEX &lt;fixture&gt;"));
     assert!(page.contains("href=\"http://127.0.0.1:8080\""));
     assert!(page.contains("href=\"http://127.0.0.1:3000\""));
     assert!(!page.contains("href=\"http://127.0.0.1:9000\""));
@@ -468,6 +477,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          session: None,
           name: "gateway <prod>".into(),
           hostname: "edge".into(),
           direction: Direction::RemoteToLocal,
@@ -508,6 +518,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          session: None,
           name: "db".into(),
           hostname: "db".into(),
           mode: ChannelMode::Tcp,

@@ -324,6 +324,8 @@ struct ServiceStatusWire {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ChannelStatusWire {
+  #[serde(default)]
+  session: Option<service::SessionDiagnostics>,
   name: String,
   #[serde(default)]
   hostname: String,
@@ -361,6 +363,7 @@ fn channel_status_to_wire(c: &service::ChannelStatus) -> ChannelStatusWire {
     service::ChannelHealth::Failed { error } => ("Failed", 0, error.clone()),
   };
   ChannelStatusWire {
+    session: c.session.clone(),
     name: c.name.clone(),
     hostname: c.hostname.clone(),
     mode: c.mode,
@@ -394,6 +397,7 @@ fn wire_to_channel_status(w: ChannelStatusWire) -> AnyhowResult<service::Channel
     other => return Err(anyhow::anyhow!("Unknown health in IPC: {}", other)),
   };
   Ok(service::ChannelStatus {
+    session: w.session,
     name: w.name,
     hostname: w.hostname,
     direction,
@@ -410,9 +414,7 @@ fn status_to_toml(status: &service::ServiceStatus) -> String {
     state: service_state_label(&status.state).to_string(),
     channels: status.channels.iter().map(channel_status_to_wire).collect(),
   };
-  // Hand-pick toml encoding: the wire struct is intentionally flat so this
-  // can't fail in practice; treat any error as an empty TOML so the client
-  // doesn't choke on garbage.
+  // Keep the legacy empty response on serialization failure.
   toml::to_string(&wire).unwrap_or_default()
 }
 
@@ -696,6 +698,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
             .map(ToString::to_string)
             .unwrap_or_else(|| c.mode.label().into()),
           remote: format!("{}:{}", c.remote.host, c.remote.port),
+          session: None,
           health: service::ChannelHealth::Stopped,
         })
         .collect();
@@ -1137,6 +1140,7 @@ mod tests {
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
     ChannelStatus {
+      session: None,
       name: name.to_string(),
       hostname: "db-server".to_string(),
       direction: Direction::LocalToRemote,
@@ -1170,6 +1174,24 @@ mod tests {
     let legacy = encoded.replace("mode = \"http-gateway\"\n", "");
     let parsed = parse_status_toml(&legacy).unwrap();
     assert_eq!(parsed.channels[0].mode, crate::config::ChannelMode::Tcp);
+  }
+
+  #[test]
+  fn session_diagnostics_round_trip_through_daemon_status() {
+    let mut channel = ch("db", ChannelHealth::Connected);
+    let session = service::SessionDiagnostics {
+      active_relays: 3,
+      rtt_ms: Some(21),
+      kex: "test".into(),
+      last_disconnect: Some("reset".into()),
+      ..Default::default()
+    };
+    channel.session = Some(session.clone());
+    let status = round_trip(ServiceStatus {
+      state: ServiceState::Running,
+      channels: vec![channel],
+    });
+    assert_eq!(status.channels[0].session, Some(session));
   }
 
   #[test]

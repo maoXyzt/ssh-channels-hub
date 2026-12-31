@@ -75,6 +75,7 @@ async fn exercise(
   config: Arc<server::Config>,
   check_timeout: bool,
   local_port: u16,
+  home: &std::path::Path,
 ) {
   let (socket, _) = ssh.accept().await.unwrap();
   let (tx, rx) = oneshot::channel();
@@ -226,6 +227,28 @@ async fn exercise(
   second.write_all(b"ok").await.unwrap();
   remote.read_exact(&mut bytes).await.unwrap();
   assert_eq!(bytes, *b"ok");
+  if check_timeout {
+    let output = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+      .env("HOME", home)
+      .current_dir(home)
+      .arg("status")
+      .output()
+      .await
+      .unwrap();
+    let status = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{status}");
+    let rows: Vec<_> = status
+      .lines()
+      .filter(|line| line.contains("Session ·"))
+      .collect();
+    assert_eq!(rows.len(), 2, "{status}");
+    assert_eq!(rows[0], rows[1]);
+    assert!(
+      rows[0].contains("2 active · RTT ") && rows[0].contains(" ms · KEX "),
+      "{status}"
+    );
+    assert!(rows[0].contains("Last disconnect"), "{status}");
+  }
   let mut pending = TcpStream::connect(addr).await.unwrap();
   let _unanswered = opens.recv().await.unwrap();
 
@@ -300,8 +323,8 @@ remote = "80"
     .spawn()
     .unwrap();
   let result = timeout(Duration::from_secs(55), async {
-    exercise(&ssh, config.clone(), false, local_port).await;
-    exercise(&ssh, config, true, local_port).await;
+    exercise(&ssh, config.clone(), false, local_port, &home).await;
+    exercise(&ssh, config, true, local_port, &home).await;
   })
   .await;
   child.kill().await.unwrap();

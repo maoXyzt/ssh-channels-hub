@@ -50,6 +50,8 @@ stale runtime files, and starts a new daemon.
 
 The command queries IPC for the service state and per-channel snapshots. It
 prints directions, endpoints, health, retry attempts, and recent failures.
+Connected rows also show the shared relay count, RTT, negotiated algorithms
+and previous disconnect reason.
 `--watch` repeats the query at the configured interval.
 
 #### `validate`
@@ -206,7 +208,7 @@ Ctrl+C or IPC stop
 #### `status`
 
 通过 IPC 查询服务状态和每条 channel 的快照，展示方向、endpoint、健康状态、
-重试次数和最近错误。`--watch` 按指定间隔重复查询。
+重试次数和最近错误。已连接的行还会显示共享会话的活跃连接数、往返延迟、协商算法和上次断线原因。`--watch` 按指定间隔重复查询。
 
 #### `validate`
 
