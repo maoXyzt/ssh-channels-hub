@@ -14,6 +14,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider;
 use tracing::warn;
 
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,7 +36,7 @@ pub struct HttpGateway {
 impl HttpGateway {
   pub fn new(host: &str, port: u16) -> Result<Self, String> {
     let connector = HttpsConnectorBuilder::new()
-      .with_native_roots()
+      .with_provider_and_native_roots(default_provider())
       .map_err(|error| format!("Failed to load native TLS roots: {error}"))?
       .https_only()
       .enable_http1()
@@ -46,7 +47,7 @@ impl HttpGateway {
   #[cfg(test)]
   fn new_http_for_test(host: &str, port: u16) -> Self {
     let connector = HttpsConnectorBuilder::new()
-      .with_native_roots()
+      .with_provider_and_native_roots(default_provider())
       .unwrap()
       .https_or_http()
       .enable_http1()
@@ -677,7 +678,8 @@ mod tests {
       let certificate = tokio_rustls::rustls::pki_types::CertificateDer::from(include_bytes!("../tests/fixtures/tls/localhost.der").to_vec());
       let mut roots = tokio_rustls::rustls::RootCertStore::empty();
       roots.add(certificate.clone()).unwrap();
-      let tls_config = tokio_rustls::rustls::ServerConfig::builder()
+      let tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(default_provider().into())
+          .with_safe_default_protocol_versions().unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![certificate], tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(include_bytes!("../tests/fixtures/tls/localhost-key.der").to_vec()).into()).unwrap();
       let upstream_task = tokio::spawn(async move {
@@ -704,7 +706,8 @@ mod tests {
         assert_eq!(&frame, b"\x81\x82\x01\x02\x03\x04ik");
       });
       let gateway = if use_tls {
-        let config = tokio_rustls::rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+        let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(default_provider().into())
+          .with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
         let connector = HttpsConnectorBuilder::new().with_tls_config(config).https_only().enable_http1().build();
         HttpGateway::with_connector("localhost", port, Scheme::HTTPS, connector).unwrap()
       } else { HttpGateway::new_http_for_test("127.0.0.1", port) };

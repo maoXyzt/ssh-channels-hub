@@ -6,9 +6,9 @@ use crate::error::{AppError, Result};
 use crate::http_gateway::HttpGateway;
 use crate::service::{ChannelHealth, ChannelStatus};
 use crate::ssh_config;
-use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder, Retryable};
+use backon::{BackoffBuilder, ExponentialBuilder, Retryable};
+use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::*;
-use russh_keys::key::KeyPair;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,11 +29,11 @@ static SSH_HANDSHAKE_LIMIT: Semaphore = Semaphore::const_new(1);
 fn check_known_host_key(
   host: &str,
   port: u16,
-  server_public_key: &russh_keys::key::PublicKey,
+  server_public_key: &keys::PublicKey,
   known_hosts_path: Option<&Path>,
-) -> std::result::Result<bool, russh_keys::Error> {
-  let path = known_hosts_path.ok_or(russh_keys::Error::NoHomeDir)?;
-  russh_keys::check_known_hosts_path(host, port, server_public_key, path)
+) -> std::result::Result<bool, keys::Error> {
+  let path = known_hosts_path.ok_or(keys::Error::NoHomeDir)?;
+  keys::check_known_hosts_path(host, port, server_public_key, path)
 }
 
 /// SSH client handler for ProxyJump hops.
@@ -48,14 +48,20 @@ struct JumpClientHandler {
   port: u16,
 }
 
-#[async_trait::async_trait]
 impl client::Handler for JumpClientHandler {
   type Error = russh::Error;
 
   async fn check_server_key(
     &mut self,
-    server_public_key: &russh_keys::key::PublicKey,
+    identity: &PublicKeyOrCertificate,
   ) -> std::result::Result<bool, Self::Error> {
+    let PublicKeyOrCertificate::PublicKey {
+      key: server_public_key,
+      ..
+    } = identity
+    else {
+      return Err(russh::Error::UnknownKey);
+    };
     let home = dirs::home_dir();
     let known_hosts_path = ssh_config::default_known_hosts_path();
     let known_hosts_path_display = known_hosts_path
@@ -63,15 +69,22 @@ impl client::Handler for JumpClientHandler {
       .map(|p| p.display().to_string())
       .unwrap_or_else(|| "<home-not-found>".to_string());
     let env_home = std::env::var("HOME").unwrap_or_else(|_| "<unset>".to_string());
-    let server_key_algorithm = server_public_key.name();
-    let server_key_fingerprint = server_public_key.fingerprint();
+    let server_key_algorithm = server_public_key.algorithm();
+    let server_key_fingerprint = server_public_key.fingerprint(HashAlg::Sha256);
 
     match &known_hosts_path {
-      Some(path) => match russh_keys::known_host_keys_path(&self.host, self.port, path) {
+      Some(path) => match keys::known_hosts::known_host_keys_path(&self.host, self.port, path) {
         Ok(keys) => {
           let recorded_keys: Vec<String> = keys
             .iter()
-            .map(|(line, key)| format!("line {}: {} {}", line, key.name(), key.fingerprint()))
+            .map(|(line, key)| {
+              format!(
+                "line {}: {} {}",
+                line,
+                key.algorithm(),
+                key.fingerprint(HashAlg::Sha256)
+              )
+            })
             .collect();
           debug!(
             alias = %self.alias,
@@ -139,7 +152,7 @@ impl client::Handler for JumpClientHandler {
         );
         Ok(false)
       }
-      Err(russh_keys::Error::KeyChanged { line }) => {
+      Err(keys::Error::KeyChanged { line }) => {
         error!(
           alias = %self.alias,
           host = %self.host,
@@ -297,21 +310,27 @@ fn proxy_jump_route(proxy_jumps: &[JumpHopConfig]) -> String {
   }
 }
 
-#[async_trait::async_trait]
 impl client::Handler for ClientHandler {
   type Error = russh::Error;
 
   async fn check_server_key(
     &mut self,
-    server_public_key: &russh_keys::key::PublicKey,
+    identity: &PublicKeyOrCertificate,
   ) -> std::result::Result<bool, Self::Error> {
+    let PublicKeyOrCertificate::PublicKey {
+      key: server_public_key,
+      ..
+    } = identity
+    else {
+      return Err(russh::Error::UnknownKey);
+    };
     let known_hosts_path = ssh_config::default_known_hosts_path();
     let known_hosts_path_display = known_hosts_path
       .as_ref()
       .map(|path| path.display().to_string())
       .unwrap_or_else(|| "<home-not-found>".to_string());
-    let server_key_algorithm = server_public_key.name();
-    let server_key_fingerprint = server_public_key.fingerprint();
+    let server_key_algorithm = server_public_key.algorithm();
+    let server_key_fingerprint = server_public_key.fingerprint(HashAlg::Sha256);
 
     match check_known_host_key(
       &self.host,
@@ -335,7 +354,7 @@ impl client::Handler for ClientHandler {
         );
         Ok(false)
       }
-      Err(russh_keys::Error::KeyChanged { line }) => {
+      Err(keys::Error::KeyChanged { line }) => {
         error!(
           channels = %self.channels,
           host = %self.host,
@@ -374,6 +393,7 @@ impl client::Handler for ClientHandler {
     connected_port: u32,
     _originator_address: &str,
     _originator_port: u32,
+    reply: client::ChannelOpenHandle,
     _session: &mut russh::client::Session,
   ) -> std::result::Result<(), Self::Error> {
     // russh may dispatch a channel before tcpip_forward's caller resumes.
@@ -389,9 +409,12 @@ impl client::Handler for ClientHandler {
       };
       let Some(destination) = destination else {
         error!(connected_address = %address,connected_port,"No destination registered for forwarded-tcpip channel");
-        let _ = channel.close().await;
+        reply
+          .reject(ChannelOpenFailure::AdministrativelyProhibited)
+          .await;
         return;
       };
+      reply.accept().await;
       tokio::select! {
         _ = cancel.cancelled() => {},
         _ = destination.relay(channel) => {},
@@ -499,7 +522,7 @@ impl SshManager {
           }
           Ok(()) => {
             exhausted_backoff = exhausted_retry_backoff(initial_delay);
-            let retry_delay = jittered_retry_delay(initial_delay);
+            let retry_delay = jittered_retry_delay(initial_delay, initial_delay);
             warn!(
               route = %route_name,
               backoff_ms = retry_delay.as_millis() as u64,
@@ -616,11 +639,7 @@ impl SshManager {
     } else {
       reconnection_config.max_retries as usize
     };
-    let builder = ExponentialBuilder::default()
-      .with_min_delay(initial_delay)
-      .with_max_delay(max_delay)
-      .with_max_times(max_times)
-      .with_jitter();
+    let backoff = retry_backoff(initial_delay, max_delay, max_times);
 
     let attempt_counter = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let health_for_attempt = health.clone();
@@ -637,7 +656,7 @@ impl SshManager {
       let cancel = cancel.clone();
       async move { Self::establish_connection(configs, cancel, health, has_ever_connected).await }
     })
-    .retry(&builder)
+    .retry(backoff)
     .when(AppError::is_retryable)
     .notify(move |err, dur| {
       let attempt = attempt_for_notify.load(std::sync::atomic::Ordering::Relaxed);
@@ -919,24 +938,27 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
   }
 }
 
-fn exhausted_retry_backoff(initial_delay: Duration) -> ExponentialBackoff {
-  ExponentialBuilder::default()
-    .with_min_delay(initial_delay)
-    .with_max_delay(EXHAUSTED_RETRY_MAX_DELAY)
-    .with_max_times(usize::MAX)
-    .with_jitter()
-    .build()
+fn exhausted_retry_backoff(initial_delay: Duration) -> impl Iterator<Item = Duration> {
+  retry_backoff(initial_delay, EXHAUSTED_RETRY_MAX_DELAY, usize::MAX)
 }
 
-fn jittered_retry_delay(delay: Duration) -> Duration {
+fn retry_backoff(
+  initial_delay: Duration,
+  max_delay: Duration,
+  max_times: usize,
+) -> impl Iterator<Item = Duration> {
   ExponentialBuilder::default()
-    .with_min_delay(delay)
-    .with_max_delay(delay)
-    .with_max_times(1)
-    .with_jitter()
+    .with_min_delay(initial_delay)
+    .with_max_delay(max_delay)
+    .with_max_times(max_times)
     .build()
-    .next()
-    .expect("single retry delay")
+    .map(move |delay| jittered_retry_delay(delay, initial_delay))
+}
+
+// backon 1.x scales jitter with each step. Keep the original fixed jitter window
+// so a 60-second base delay cannot turn into a two-minute reconnect wait.
+fn jittered_retry_delay(delay: Duration, initial_delay: Duration) -> Duration {
+  delay.saturating_add(rand::random_range(Duration::ZERO..initial_delay))
 }
 
 /// `Ok` tells the outer manager to reset the finite retry cycle only after a
@@ -1049,16 +1071,14 @@ fn map_tcpip_forward_error(error: russh::Error, has_ever_connected: bool) -> App
 /// Match OpenSSH's behavior by preferring host-key algorithms already trusted
 /// for this host. Strict verification still happens in the client handler.
 fn make_client_config(host: &str, port: u16) -> Arc<russh::client::Config> {
-  let mut config = russh::client::Config {
-    keepalive_interval: Some(Duration::from_secs(15)),
-    keepalive_max: 3,
-    ..Default::default()
-  };
+  let mut config = russh::client::Config::default();
+  config.keepalive_interval = Some(Duration::from_secs(15));
+  config.keepalive_max = 3;
 
   if let Some(path) = ssh_config::default_known_hosts_path()
-    && let Ok(keys) = russh_keys::known_host_keys_path(host, port, path)
+    && let Ok(keys) = keys::known_hosts::known_host_keys_path(host, port, path)
   {
-    let known_algorithms: Vec<&str> = keys.iter().map(|(_, key)| key.name()).collect();
+    let known_algorithms: Vec<Algorithm> = keys.iter().map(|(_, key)| key.algorithm()).collect();
     prioritize_known_host_key_algorithms(config.preferred.key.to_mut(), &known_algorithms);
   }
 
@@ -1075,10 +1095,18 @@ fn make_client_config(host: &str, port: u16) -> Arc<russh::client::Config> {
 }
 
 fn prioritize_known_host_key_algorithms(
-  algorithms: &mut [russh_keys::key::Name],
-  known_algorithms: &[&str],
+  algorithms: &mut [Algorithm],
+  known_algorithms: &[Algorithm],
 ) {
-  algorithms.sort_by_key(|algorithm| !known_algorithms.contains(&algorithm.0));
+  algorithms.sort_by_key(|algorithm| {
+    !known_algorithms.iter().any(|known| {
+      known == algorithm
+        || matches!(
+          (known, algorithm),
+          (Algorithm::Rsa { .. }, Algorithm::Rsa { .. })
+        )
+    })
+  });
 }
 
 /// Map russh connection failures into application errors.
@@ -1295,6 +1323,22 @@ where
   Ok((hops, terminal))
 }
 
+async fn signing_key<H: client::Handler>(
+  session: &client::Handle<H>,
+  key: PrivateKey,
+) -> Result<PrivateKeyWithHashAlg> {
+  let hash = if key.algorithm().is_rsa() {
+    session
+      .best_supported_rsa_hash()
+      .await
+      .map_err(|e| AppError::SshConnection(format!("RSA signature negotiation failed: {e}")))?
+      .flatten()
+  } else {
+    None
+  };
+  Ok(PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+}
+
 /// Authenticate a jump hop using publickey only. The key must be unencrypted —
 /// daemons can't prompt for a passphrase.
 async fn authenticate_jump_publickey(
@@ -1304,8 +1348,9 @@ async fn authenticate_jump_publickey(
   key_path: &Path,
 ) -> Result<()> {
   let key = load_jump_key(key_path, alias).await?;
+  let key = signing_key(session, key).await?;
   let authenticated = session
-    .authenticate_publickey(username, Arc::new(key))
+    .authenticate_publickey(username, key)
     .await
     .map_err(|e| {
       AppError::SshAuthentication(format!(
@@ -1314,7 +1359,7 @@ async fn authenticate_jump_publickey(
       ))
     })?;
   ensure_auth_succeeded(
-    authenticated,
+    authenticated.success(),
     format!("Public-key auth rejected at ProxyJump '{}'", alias),
   )?;
   Ok(())
@@ -1338,18 +1383,19 @@ where
         .map_err(|e| {
           AppError::SshAuthentication(format!("Password authentication failed: {}", e))
         })?;
-      ensure_auth_succeeded(authenticated, "Password authentication rejected")?;
+      ensure_auth_succeeded(authenticated.success(), "Password authentication rejected")?;
     }
     AuthConfig::Key {
       key_path,
       passphrase,
     } => {
       let key = load_secret_key(key_path, passphrase.as_deref()).await?;
+      let key = signing_key(session, key).await?;
       let authenticated = session
-        .authenticate_publickey(username, Arc::new(key))
+        .authenticate_publickey(username, key)
         .await
         .map_err(|e| AppError::SshAuthentication(format!("Key authentication failed: {}", e)))?;
-      ensure_auth_succeeded(authenticated, "Key authentication rejected")?;
+      ensure_auth_succeeded(authenticated.success(), "Key authentication rejected")?;
     }
   }
   Ok(())
@@ -1369,14 +1415,14 @@ fn ensure_auth_succeeded(
 /// Load an unencrypted private key for a jump hop. Surfaces a tailored error
 /// when the key is passphrase-protected so the user knows daemon-mode can't
 /// prompt and points them at the fix.
-async fn load_jump_key(key_path: &Path, alias: &str) -> Result<KeyPair> {
+async fn load_jump_key(key_path: &Path, alias: &str) -> Result<PrivateKey> {
   let key_path = key_path.to_path_buf();
   let alias = alias.to_string();
   tokio::task::spawn_blocking(move || {
     let data = std::fs::read_to_string(&key_path).map_err(AppError::Io)?;
-    match russh_keys::decode_secret_key(&data, None) {
+    match keys::decode_secret_key(&data, None) {
       Ok(k) => Ok(k),
-      Err(russh_keys::Error::KeyIsEncrypted) => Err(AppError::SshAuthentication(format!(
+      Err(keys::Error::KeyIsEncrypted) => Err(AppError::SshAuthentication(format!(
         "ProxyJump alias '{}' uses encrypted IdentityFile '{}'. This tool does \
          not prompt for passphrases on jump hosts — decrypt the key or point \
          IdentityFile at an unencrypted one.",
@@ -1396,7 +1442,7 @@ async fn load_jump_key(key_path: &Path, alias: &str) -> Result<KeyPair> {
 }
 
 /// Load SSH private key
-async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<KeyPair> {
+async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<PrivateKey> {
   let key_path = key_path.to_path_buf();
   let passphrase = passphrase.map(|s| s.to_string());
 
@@ -1404,9 +1450,9 @@ async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<Ke
     let key_data = std::fs::read_to_string(&key_path).map_err(AppError::Io)?;
 
     let key_result = if let Some(passphrase) = passphrase {
-      russh_keys::decode_secret_key(&key_data, Some(&passphrase))
+      keys::decode_secret_key(&key_data, Some(&passphrase))
     } else {
-      russh_keys::decode_secret_key(&key_data, None)
+      keys::decode_secret_key(&key_data, None)
     };
 
     key_result.map_err(|e| AppError::SshAuthentication(format!("Failed to decode key: {}", e)))
@@ -1638,10 +1684,33 @@ mod tests {
   fn known_host_key_algorithms_are_negotiated_first() {
     let mut algorithms = russh::Preferred::default().key.into_owned();
 
-    prioritize_known_host_key_algorithms(&mut algorithms, &["ecdsa-sha2-nistp256"]);
+    let known = Algorithm::Ecdsa {
+      curve: keys::EcdsaCurve::NistP256,
+    };
+    let original = algorithms.clone();
+    prioritize_known_host_key_algorithms(&mut algorithms, std::slice::from_ref(&known));
 
-    assert_eq!(algorithms[0], russh_keys::key::ECDSA_SHA2_NISTP256);
-    assert_eq!(algorithms[1], russh_keys::key::ED25519);
+    assert_eq!(algorithms[0], known);
+    assert_eq!(
+      algorithms[1..],
+      original
+        .into_iter()
+        .filter(|a| *a != known)
+        .collect::<Vec<_>>()
+    );
+  }
+
+  #[test]
+  fn known_rsa_key_preserves_signature_preference_order() {
+    let sha512 = Algorithm::Rsa {
+      hash: Some(HashAlg::Sha512),
+    };
+    let sha256 = Algorithm::Rsa {
+      hash: Some(HashAlg::Sha256),
+    };
+    let mut algorithms = [Algorithm::Ed25519, sha512.clone(), sha256.clone()];
+    prioritize_known_host_key_algorithms(&mut algorithms, &[Algorithm::Rsa { hash: None }]);
+    assert_eq!(algorithms, [sha512, sha256, Algorithm::Ed25519]);
   }
 
   #[test]
