@@ -1324,12 +1324,36 @@ where
   Ok((hops, terminal))
 }
 
+struct LoadedKey {
+  key: PrivateKey,
+  rsa_fallback: HashAlg,
+}
+
+// Match the format-specific defaults used by russh-keys 0.45 before negotiation.
+fn rsa_fallback(pem: &str) -> HashAlg {
+  if pem
+    .lines()
+    .any(|line| line.trim() == "-----BEGIN OPENSSH PRIVATE KEY-----")
+  {
+    HashAlg::Sha512
+  } else {
+    HashAlg::Sha256
+  }
+}
+
+fn decode_key(pem: &str, password: Option<&str>) -> std::result::Result<LoadedKey, keys::Error> {
+  Ok(LoadedKey {
+    key: keys::decode_secret_key(pem, password)?,
+    rsa_fallback: rsa_fallback(pem),
+  })
+}
+
 // russh interprets an absent RSA hash as SHA-1. Keep the previous SHA-2 policy
 // even if the server omits the server-sig-algs extension.
-fn rsa_signature_hash(advertised: Option<Option<HashAlg>>) -> Result<HashAlg> {
+fn rsa_signature_hash(advertised: Option<Option<HashAlg>>, fallback: HashAlg) -> Result<HashAlg> {
   match advertised {
     Some(Some(hash)) => Ok(hash),
-    None => Ok(HashAlg::Sha256),
+    None => Ok(fallback),
     Some(None) => Err(AppError::SshAuthentication(
       "Server does not offer RSA SHA-2 signatures".into(),
     )),
@@ -1338,14 +1362,14 @@ fn rsa_signature_hash(advertised: Option<Option<HashAlg>>) -> Result<HashAlg> {
 
 async fn signing_key<H: client::Handler>(
   session: &client::Handle<H>,
-  key: PrivateKey,
+  LoadedKey { key, rsa_fallback }: LoadedKey,
 ) -> Result<PrivateKeyWithHashAlg> {
   let hash = if key.algorithm().is_rsa() {
     let advertised = session
       .best_supported_rsa_hash()
       .await
       .map_err(|e| AppError::SshConnection(format!("RSA signature negotiation failed: {e}")))?;
-    Some(rsa_signature_hash(advertised)?)
+    Some(rsa_signature_hash(advertised, rsa_fallback)?)
   } else {
     None
   };
@@ -1428,12 +1452,12 @@ fn ensure_auth_succeeded(
 /// Load an unencrypted private key for a jump hop. Surfaces a tailored error
 /// when the key is passphrase-protected so the user knows daemon-mode can't
 /// prompt and points them at the fix.
-async fn load_jump_key(key_path: &Path, alias: &str) -> Result<PrivateKey> {
+async fn load_jump_key(key_path: &Path, alias: &str) -> Result<LoadedKey> {
   let key_path = key_path.to_path_buf();
   let alias = alias.to_string();
   tokio::task::spawn_blocking(move || {
     let data = std::fs::read_to_string(&key_path).map_err(AppError::Io)?;
-    match keys::decode_secret_key(&data, None) {
+    match decode_key(&data, None) {
       Ok(k) => Ok(k),
       Err(keys::Error::KeyIsEncrypted) => Err(AppError::SshAuthentication(format!(
         "ProxyJump alias '{}' uses encrypted IdentityFile '{}'. This tool does \
@@ -1455,20 +1479,15 @@ async fn load_jump_key(key_path: &Path, alias: &str) -> Result<PrivateKey> {
 }
 
 /// Load SSH private key
-async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<PrivateKey> {
+async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<LoadedKey> {
   let key_path = key_path.to_path_buf();
   let passphrase = passphrase.map(|s| s.to_string());
 
   tokio::task::spawn_blocking(move || {
     let key_data = std::fs::read_to_string(&key_path).map_err(AppError::Io)?;
 
-    let key_result = if let Some(passphrase) = passphrase {
-      keys::decode_secret_key(&key_data, Some(&passphrase))
-    } else {
-      keys::decode_secret_key(&key_data, None)
-    };
-
-    key_result.map_err(|e| AppError::SshAuthentication(format!("Failed to decode key: {}", e)))
+    decode_key(&key_data, passphrase.as_deref())
+      .map_err(|e| AppError::SshAuthentication(format!("Failed to decode key: {}", e)))
   })
   .await
   .map_err(|e| AppError::SshAuthentication(format!("Task join error: {}", e)))?
@@ -1716,10 +1735,26 @@ mod tests {
   #[test]
   fn rsa_authentication_requires_sha2_even_without_server_extensions() {
     for hash in [HashAlg::Sha256, HashAlg::Sha512] {
-      assert_eq!(rsa_signature_hash(Some(Some(hash))).unwrap(), hash);
+      assert_eq!(
+        rsa_signature_hash(Some(Some(hash)), HashAlg::Sha256).unwrap(),
+        hash
+      );
     }
-    assert_eq!(rsa_signature_hash(None).unwrap(), HashAlg::Sha256);
-    assert!(!rsa_signature_hash(Some(None)).unwrap_err().is_retryable());
+    for (header, expected) in [
+      ("-----BEGIN OPENSSH PRIVATE KEY-----", HashAlg::Sha512),
+      ("-----BEGIN PRIVATE KEY-----", HashAlg::Sha256),
+      ("-----BEGIN RSA PRIVATE KEY-----", HashAlg::Sha256),
+    ] {
+      assert_eq!(
+        rsa_signature_hash(None, rsa_fallback(header)).unwrap(),
+        expected
+      );
+    }
+    assert!(
+      !rsa_signature_hash(Some(None), HashAlg::Sha512)
+        .unwrap_err()
+        .is_retryable()
+    );
   }
 
   #[test]
