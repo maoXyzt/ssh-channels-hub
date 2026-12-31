@@ -1,5 +1,8 @@
 use crate::service::SessionDiagnostics;
-use russh::{Names, client};
+use russh::{
+  Names, client,
+  compression::{self, Compression},
+};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
@@ -8,6 +11,15 @@ use tokio::time::{Instant, sleep, timeout};
 /// the counters or negotiated names of its replacement.
 #[derive(Clone, Default)]
 pub(super) struct Metrics(Arc<Mutex<SessionDiagnostics>>);
+
+fn compression_name(compression: &Compression) -> String {
+  let name = match compression {
+    Compression::None => compression::NONE,
+    Compression::Zlib => compression::ZLIB,
+    Compression::ZlibOpenSSH => compression::ZLIB_LEGACY,
+  };
+  name.as_ref().to_owned()
+}
 
 impl Metrics {
   fn update(&self, apply: impl FnOnce(&mut SessionDiagnostics)) {
@@ -26,8 +38,8 @@ impl Metrics {
       snapshot.server_cipher = names.server_cipher.as_ref().into();
       snapshot.client_mac = names.client_mac.as_ref().into();
       snapshot.server_mac = names.server_mac.as_ref().into();
-      snapshot.client_compression = format!("{:?}", names.client_compression);
-      snapshot.server_compression = format!("{:?}", names.server_compression);
+      snapshot.client_compression = compression_name(&names.client_compression);
+      snapshot.server_compression = compression_name(&names.server_compression);
     });
   }
 
@@ -88,6 +100,17 @@ impl Drop for ActiveRelay {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn compression_names_match_ssh_wire_names() {
+    for name in [
+      compression::NONE,
+      compression::ZLIB,
+      compression::ZLIB_LEGACY,
+    ] {
+      assert_eq!(compression_name(&Compression::new(&name)), name.as_ref());
+    }
+  }
 
   #[tokio::test(start_paused = true)]
   async fn stalled_probe_expires_without_overlap_and_can_be_cancelled() {
