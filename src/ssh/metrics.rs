@@ -20,13 +20,14 @@ impl Metrics {
 
   pub(super) fn negotiated(&self, names: &Names) {
     self.update(|snapshot| {
-      snapshot.algorithms = format!(
-        "KEX {} · host key {} · cipher ↑{} ↓{}",
-        names.kex.as_ref(),
-        names.key,
-        names.client_cipher.as_ref(),
-        names.server_cipher.as_ref()
-      );
+      snapshot.kex = names.kex.as_ref().into();
+      snapshot.host_key = names.key.to_string();
+      snapshot.client_cipher = names.client_cipher.as_ref().into();
+      snapshot.server_cipher = names.server_cipher.as_ref().into();
+      snapshot.client_mac = names.client_mac.as_ref().into();
+      snapshot.server_mac = names.server_mac.as_ref().into();
+      snapshot.client_compression = format!("{:?}", names.client_compression);
+      snapshot.server_compression = format!("{:?}", names.server_compression);
     });
   }
 
@@ -41,24 +42,33 @@ impl Metrics {
 
   pub(super) fn next_session(&self) -> Self {
     let next = Self::default();
-    next.update(|s| s.last_disconnect = self.snapshot().last_disconnect);
+    let last = self.snapshot().last_disconnect;
+    next.update(|s| s.last_disconnect = last);
     next
   }
 
   /// One outstanding request per session. A slow response clears the sample
   /// without changing connection health or queuing additional global requests.
   pub(super) async fn probe<H: client::Handler>(&self, session: &client::Handle<H>) {
+    self
+      .sample(|| async { session.send_ping().await.is_ok() && !session.is_closed() })
+      .await;
+  }
+
+  async fn sample<F: Future<Output = bool>>(&self, mut request: impl FnMut() -> F) {
     loop {
       let start = Instant::now();
-      let ping = session.send_ping();
+      let ping = request();
       tokio::pin!(ping);
       match timeout(Duration::from_secs(5), &mut ping).await {
-        Ok(Ok(())) if !session.is_closed() => {
+        Ok(true) => {
           self.update(|s| s.rtt_ms = Some(start.elapsed().as_millis() as u64));
         }
-        Ok(_) => self.update(|s| s.rtt_ms = None),
+        Ok(false) => self.update(|s| s.rtt_ms = None),
         Err(_) => {
           self.update(|s| s.rtt_ms = None);
+          // Dropping send_ping would leave its response in russh's FIFO.
+          // Wait only in this probe future, which is dropped at session end.
           let _ = ping.await;
         }
       }
@@ -78,6 +88,33 @@ impl Drop for ActiveRelay {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test(start_paused = true)]
+  async fn stalled_probe_expires_without_overlap_and_can_be_cancelled() {
+    let metrics = Metrics::default();
+    metrics.update(|s| s.rtt_ms = Some(42));
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let task = tokio::spawn({
+      let metrics = metrics.clone();
+      async move {
+        metrics
+          .sample(|| {
+            tx.try_send(()).unwrap();
+            std::future::pending()
+          })
+          .await;
+      }
+    });
+    rx.recv().await.unwrap();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(metrics.snapshot().rtt_ms, None);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.is_empty());
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+  }
 
   #[test]
   fn cancelled_relays_and_new_sessions_have_independent_counts() {

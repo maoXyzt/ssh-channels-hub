@@ -56,7 +56,14 @@ impl ChannelHealth {
 pub struct SessionDiagnostics {
   pub active_relays: usize,
   pub rtt_ms: Option<u64>,
-  pub algorithms: String,
+  pub kex: String,
+  pub host_key: String,
+  pub client_cipher: String,
+  pub server_cipher: String,
+  pub client_mac: String,
+  pub server_mac: String,
+  pub client_compression: String,
+  pub server_compression: String,
   pub last_disconnect: Option<String>,
 }
 
@@ -67,8 +74,23 @@ impl std::fmt::Display for SessionDiagnostics {
       Some(ms) => write!(f, "{ms} ms")?,
       None => write!(f, "—")?,
     }
-    if !self.algorithms.is_empty() {
-      write!(f, " · {}", self.algorithms)?;
+    if !self.kex.is_empty() {
+      write!(f, " · KEX {} · host key {}", self.kex, self.host_key)?;
+      for (label, up, down) in [
+        ("cipher", &self.client_cipher, &self.server_cipher),
+        ("MAC", &self.client_mac, &self.server_mac),
+        (
+          "compression",
+          &self.client_compression,
+          &self.server_compression,
+        ),
+      ] {
+        if up == down {
+          write!(f, " · {label} {up}")?;
+        } else {
+          write!(f, " · {label} ↑{up} ↓{down}")?;
+        }
+      }
     }
     if let Some(reason) = &self.last_disconnect {
       write!(f, " · Last disconnect: {reason}")?;

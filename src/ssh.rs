@@ -889,7 +889,8 @@ impl SshManager {
             Ok(client::DisconnectReason::Error(error)) => map_ssh_connect_error(
               "SSH session closed".into(), &route.host, route.port, None, error),
             Ok(client::DisconnectReason::ReceivedDisconnect(info)) =>
-              AppError::SshConnection(format!("Peer disconnected: {:?}", info.reason_code)),
+              AppError::SshConnection(format!("Peer disconnected: {:?} {}", info.reason_code,
+                info.message.chars().filter(|c| !c.is_control()).take(160).collect::<String>())),
             Err(_) => AppError::SshConnection("SSH handler dropped".into()),
           };
           warn!(%error, "SSH session closed");

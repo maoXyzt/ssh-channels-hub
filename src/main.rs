@@ -1182,8 +1182,9 @@ mod tests {
     let session = service::SessionDiagnostics {
       active_relays: 3,
       rtt_ms: Some(21),
-      algorithms: "KEX test".into(),
+      kex: "test".into(),
       last_disconnect: Some("reset".into()),
+      ..Default::default()
     };
     channel.session = Some(session.clone());
     let status = round_trip(ServiceStatus {

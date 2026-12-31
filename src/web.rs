@@ -410,7 +410,7 @@ mod tests {
           session: Some(crate::service::SessionDiagnostics {
             active_relays: 2,
             rtt_ms: Some(42),
-            algorithms: "KEX <fixture>".into(),
+            kex: "<fixture>".into(),
             ..Default::default()
           }),
           name: "web <prod>".into(),
