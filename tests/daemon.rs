@@ -96,3 +96,27 @@ fn strict_web_bind_failure_reaches_parent_and_releases_lock() {
   f.ok(&["stop"]);
   TcpListener::bind(("127.0.0.1", port)).unwrap();
 }
+
+#[test]
+fn invalid_stop_ack_does_not_remove_files_or_restart() {
+  use std::io::{Read, Write};
+  for ack in [b"no\n", b"ok\n"] {
+    let f = Fixture::new("legacy-stop");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = f.0.join("ssh-channels-hub.port");
+    fs::write(&port, listener.local_addr().unwrap().port().to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+      let (mut stream, _) = listener.accept().unwrap();
+      let mut buf = [0; 5];
+      stream.read_exact(&mut buf).unwrap();
+      assert_eq!(&buf, b"stop\n");
+      stream.write_all(ack).unwrap();
+    });
+    let result = f.run(&["restart"]);
+    assert!(!result.status.success(), "{result:?}");
+    server.join().unwrap();
+    assert!(port.exists());
+    f.ok(&["stop"]);
+    assert!(!port.exists());
+  }
+}

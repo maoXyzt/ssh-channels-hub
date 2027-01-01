@@ -36,7 +36,7 @@ SSH setup runs asynchronously. Check `status` for each channel after startup. A 
 
 #### `stop`
 
-The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. The client checks the acknowledgment and waits for runtime file cleanup and the directory lock to be released. Shutdown has a 15-second deadline. A refused connection permits stale file cleanup only when the directory is unlocked.
+The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. The client checks the acknowledgment and waits for runtime file cleanup and the directory lock to be released. Shutdown has a 15-second deadline. If a legacy service acknowledges shutdown without holding the directory lock, the command reports unconfirmed shutdown and skips automatic restart. Verify that the old process has exited before starting again. A refused connection permits stale file cleanup only when the directory is unlocked.
 
 #### `restart`
 
@@ -195,7 +195,7 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 #### `stop`
 
-客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。客户端核对回执，等待运行文件清理及目录锁释放，最多等待 15 秒。连接被拒且目录未锁定时才能清理残留文件。
+客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。客户端核对回执，等待运行文件清理及目录锁释放，最多等待 15 秒。旧版实例未持有目录锁时，即使收到回执也会提示无法确认关闭，并跳过自动重启。请确认旧进程已退出后再启动。连接被拒且目录未锁定时才能清理残留文件。
 
 #### `restart`
 

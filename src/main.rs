@@ -497,14 +497,7 @@ fn parse_status_toml(s: &str) -> AnyhowResult<service::ServiceStatus> {
 }
 
 /// Send "stop" via IPC so daemon exits gracefully; then remove run files.
-async fn send_stop_via_ipc(config_path: &Path) -> AnyhowResult<()> {
-  let port_path = port_file_path(config_path);
-  let content =
-    std::fs::read_to_string(&port_path).context("Read port file (is service running?)")?;
-  let port: u16 = content.trim().parse().context("Parse port file")?;
-  let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
-    .await
-    .context("Connect to service (is it running?)")?;
+async fn send_stop_via_ipc(mut stream: TcpStream) -> AnyhowResult<()> {
   stream.write_all(b"stop\n").await?;
   stream.shutdown().await?;
   let mut reply = [0; 3];
