@@ -8,7 +8,8 @@
 
 ```text
 src/
-|- main.rs        CLI dispatch, daemon, IPC, runtime orchestration
+|- daemon.rs      Readiness pipe, instance lock and shutdown wait
+|- main.rs        CLI dispatch, IPC, runtime orchestration
 |- lib.rs         public module exports
 |- cli.rs         clap command definitions
 |- config.rs      TOML models and runtime channel resolution
@@ -169,7 +170,8 @@ main
 
 ```text
 src/
-|- main.rs        CLI 分发、daemon、IPC 和运行时编排
+|- daemon.rs      就绪通知、实例锁和关闭等待
+|- main.rs        CLI 分发、IPC 和运行时编排
 |- lib.rs         公共模块导出
 |- cli.rs         clap 命令定义
 |- config.rs      TOML 模型和运行时 channel 解析

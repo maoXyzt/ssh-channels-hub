@@ -38,6 +38,8 @@ daemon modes, runtime files, IPC, Web status, logging, and shutdown.
 - `cli.rs` defines commands and global options with `clap`.
 - `ui.rs` renders terminal output and per-channel health.
 - `web.rs` serves the loopback status page and remediation commands.
+- `daemon.rs` owns startup notification and a directory lock spanning runtime teardown.
+
 - `main.rs` implements local IPC for `status`, `stop`, and `restart`.
 
 #### Configuration pipeline
@@ -190,6 +192,8 @@ Web 状态、日志和关闭流程。
 - `cli.rs` 使用 `clap` 定义命令和全局选项。
 - `ui.rs` 渲染终端输出和每条 channel 的健康状态。
 - `web.rs` 提供 loopback 状态页和处置命令。
+- `daemon.rs` 负责启动通知，并持有目录锁直至运行时关闭。
+
 - `main.rs` 实现供 `status`、`stop` 和 `restart` 使用的本地 IPC。
 
 #### 配置流水线

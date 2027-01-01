@@ -163,7 +163,7 @@ fn can_share_session(group: &[ChannelConfig], candidate: &ChannelConfig) -> bool
     })
 }
 
-fn group_channels(channels: Vec<ChannelConfig>) -> Result<Vec<Vec<ChannelConfig>>> {
+pub(crate) fn group_channels(channels: Vec<ChannelConfig>) -> Result<Vec<Vec<ChannelConfig>>> {
   let mut groups: Vec<Vec<ChannelConfig>> = Vec::new();
 
   // ponytail: O(n²) startup grouping; use a hash key if channel counts become large.

@@ -1,0 +1,138 @@
+use std::{
+  fs,
+  net::TcpListener,
+  path::PathBuf,
+  process::{Command, Output},
+};
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+  fn new(name: &str) -> Self {
+    let root = std::env::temp_dir().join(format!("sch-{name}-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let fixture = Self(root);
+    fs::write(fixture.0.join("hosts"), "").unwrap();
+    fixture.configure("enabled = false");
+    fixture
+  }
+
+  fn configure(&self, web: &str) {
+    fs::write(
+      self.0.join("config.toml"),
+      format!("ssh_config = 'hosts'\n[web]\n{web}\n"),
+    )
+    .unwrap();
+  }
+
+  fn run(&self, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+      .current_dir(&self.0)
+      .args(args)
+      .output()
+      .unwrap()
+  }
+
+  fn ok(&self, args: &[&str]) {
+    let result = self.run(args);
+    assert!(result.status.success(), "{result:?}");
+  }
+}
+
+impl Drop for Fixture {
+  fn drop(&mut self) {
+    if self.0.join("ssh-channels-hub.pid").exists() {
+      self.run(&["stop"]);
+    }
+    let _ = fs::remove_dir_all(&self.0);
+  }
+}
+
+#[test]
+fn daemon_reports_child_failure_and_preserves_running_service_on_invalid_restart() {
+  let f = Fixture::new("lifecycle");
+  let pid = f.0.join("ssh-channels-hub.pid");
+  let port = f.0.join("ssh-channels-hub.port");
+  let start = ["start", "-D"];
+  fs::remove_file(f.0.join("hosts")).unwrap();
+  let result = f.run(&start);
+  assert!(!result.status.success(), "{result:?}");
+  assert!(
+    String::from_utf8_lossy(&result.stderr).contains("SSH config"),
+    "{result:?}"
+  );
+  assert!(!port.exists());
+
+  fs::write(f.0.join("hosts"), "").unwrap();
+  f.ok(&start);
+  let original = fs::read(&pid).unwrap();
+  assert!(port.exists());
+  assert!(!f.run(&start).status.success());
+  fs::remove_file(f.0.join("hosts")).unwrap();
+  assert!(!f.run(&["restart"]).status.success());
+  assert_eq!(fs::read(&pid).unwrap(), original);
+  fs::write(f.0.join("hosts"), "").unwrap();
+  f.ok(&["restart"]);
+  assert!(pid.exists() && port.exists());
+  f.ok(&["stop"]);
+  assert!(!pid.exists() && !port.exists());
+}
+
+#[test]
+fn strict_web_bind_failure_reaches_parent_and_releases_lock() {
+  let f = Fixture::new("web-bind");
+  let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+  let port = listener.local_addr().unwrap().port();
+  f.configure(&format!("enabled = true\nstrict = true\nport = {port}"));
+  let start = ["start", "-D"];
+  let result = f.run(&start);
+  assert!(!result.status.success());
+  assert!(
+    String::from_utf8_lossy(&result.stderr).contains("Web status"),
+    "{result:?}"
+  );
+  drop(listener);
+  f.ok(&start);
+  f.ok(&["stop"]);
+  TcpListener::bind(("127.0.0.1", port)).unwrap();
+}
+
+#[test]
+fn invalid_stop_ack_does_not_remove_files_or_restart() {
+  use std::io::{Read, Write};
+  for ack in [b"no\n", b"ok\n"] {
+    let f = Fixture::new("legacy-stop");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = f.0.join("ssh-channels-hub.port");
+    fs::write(&port, listener.local_addr().unwrap().port().to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+      let (mut stream, _) = listener.accept().unwrap();
+      let mut buf = [0; 5];
+      stream.read_exact(&mut buf).unwrap();
+      assert_eq!(&buf, b"stop\n");
+      stream.write_all(ack).unwrap();
+    });
+    let result = f.run(&["restart"]);
+    assert!(!result.status.success(), "{result:?}");
+    server.join().unwrap();
+    assert!(port.exists());
+    f.ok(&["stop"]);
+    assert!(!port.exists());
+  }
+}
+
+#[test]
+fn stop_cleans_metadata_from_interrupted_startup() {
+  let f = Fixture::new("interrupted");
+  let files = [
+    "ssh-channels-hub.pid",
+    "ssh-channels-hub.web.port",
+    "ssh-channels-hub.port",
+  ]
+  .map(|name| f.0.join(name));
+  for path in &files {
+    fs::write(path, "").unwrap();
+  }
+  f.ok(&["stop"]);
+  assert!(files.iter().all(|path| !path.exists()));
+}

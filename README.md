@@ -225,6 +225,8 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 | `hosts` | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output. |
 
 
+`start -D` waits for service readiness. Check `status` separately for SSH connectivity. `restart` checks configuration before shutdown. `stop` waits for shutdown. The directory lock file remains after exit.
+
 Use the same `-c FILE` for start, status and stop. Configs in one directory share PID and IPC port files. Put concurrent instances in separate directories. For `hosts` and `generate`, select the SSH configuration with `--ssh-config FILE`.
 
 ## Further reading
