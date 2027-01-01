@@ -8,6 +8,8 @@
 # Start locally: ssh-channels-hub start -c examples/remote-forward.toml
 # Server: curl --noproxy '*' http://127.0.0.1:18080
 
+# Use remote = "127.0.0.1:0" to request a port from the server.
+# On the client run ssh-channels-hub port NAME with the channel name.
 [[channels]]
 name      = "dev-site"
 hostname  = "my-server"

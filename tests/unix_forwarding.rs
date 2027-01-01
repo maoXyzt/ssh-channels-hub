@@ -65,7 +65,8 @@ impl server::Handler for Server {
     port: &mut u32,
     _: &mut Session,
   ) -> Result<bool, Self::Error> {
-    assert_eq!(*port, 9001);
+    assert_eq!(*port, 0);
+    *port = if self.reconnect { 9002 } else { 9001 };
     Ok(true)
   }
 
@@ -108,12 +109,6 @@ async fn unix_forwards_share_session_and_recover() {
   let listener = home.join("local.sock");
   let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let web_port = web.local_addr().unwrap().port();
-  let direct_port = TcpListener::bind("127.0.0.1:0")
-    .await
-    .unwrap()
-    .local_addr()
-    .unwrap()
-    .port();
   let target = UnixListener::bind(home.join("target.sock")).unwrap();
   fs::write(home.join("occupied"), "keep").unwrap();
   fs::create_dir(home.join(".ssh")).unwrap();
@@ -149,7 +144,7 @@ name = "tcp-to-unix"
 hostname = "fixture"
 direction = "remote->local"
 local = "unix:{0}/target.sock"
-remote = "9001"
+remote = "0"
 [[channels]]
 name = "unix-to-tcp"
 hostname = "fixture"
@@ -172,7 +167,7 @@ remote = "80"
 name = "direct-from-tcp"
 hostname = "fixture"
 direction = "local->remote"
-local = "{direct_port}"
+local = "0"
 remote = "unix:/run/service.sock"
 [[channels]]
 name = "direct-to-tcp"
@@ -238,7 +233,7 @@ remote = "unix:/run/service.sock"
       );
 
       let mut mixed = handle
-        .channel_open_forwarded_tcpip("127.0.0.1", 9001, "127.0.0.1", 12345)
+        .channel_open_forwarded_tcpip("127.0.0.1", 9001 + round, "127.0.0.1", 12345)
         .await
         .unwrap()
         .into_stream();
@@ -269,6 +264,29 @@ remote = "unix:/run/service.sock"
       direct.write_all(b"ping").await.unwrap();
       direct.read_exact(&mut buf).await.unwrap();
       assert_eq!(&buf, b"pong");
+      let query = |name: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"));
+        cmd
+          .env("HOME", &home)
+          .current_dir(&home)
+          .args(["port", name]);
+        cmd
+      };
+      let assigned = query("tcp-to-unix").output().await.unwrap();
+      assert!(assigned.status.success(), "{assigned:?}");
+      assert_eq!(
+        String::from_utf8(assigned.stdout).unwrap().trim(),
+        (9001 + round).to_string()
+      );
+      assert!(!query("direct").output().await.unwrap().status.success());
+      let direct_output = query("direct-from-tcp").output().await.unwrap();
+      assert!(direct_output.status.success(), "{direct_output:?}");
+      let direct_port = String::from_utf8(direct_output.stdout)
+        .unwrap()
+        .trim()
+        .parse::<u16>()
+        .unwrap();
+      assert_ne!(direct_port, 0);
       let mut from_tcp = TcpStream::connect(("127.0.0.1", direct_port))
         .await
         .unwrap();

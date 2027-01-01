@@ -177,12 +177,16 @@ fn local_url(endpoint: &str) -> Option<String> {
     return None;
   }
   let (host, port) = endpoint.rsplit_once(':')?;
+  if port == "0" {
+    return None;
+  }
   let host = host
     .strip_prefix('[')
     .and_then(|value| value.strip_suffix(']'))
     .unwrap_or(host);
   let host = match host {
-    "0.0.0.0" | "::" => WEB_HOST,
+    "0.0.0.0" => WEB_HOST,
+    "::" => "::1",
     other => other,
   };
   let host = if host.contains(':') {
@@ -259,7 +263,12 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
     } else {
       "Open local"
     };
-    let action = local_url(&channel.local)
+    let (local, remote) = match (&channel.listener, channel.direction) {
+      (Some(listener), Direction::LocalToRemote) => (listener.to_string(), channel.remote.clone()),
+      (Some(listener), Direction::RemoteToLocal) => (channel.local.clone(), listener.to_string()),
+      _ => (channel.local.clone(), channel.remote.clone()),
+    };
+    let action = local_url(&local)
       .map(|url| {
         if is_gateway {
           url.replacen("http://", "https://", 1)
@@ -293,11 +302,11 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
       direction_label,
       direction_transport,
       direction_class,
-      escape_html(&channel.local),
+      escape_html(&local),
       direction_class,
       channel.direction.as_arrow(),
       direction_arrow,
-      escape_html(&channel.remote),
+      escape_html(&remote),
       escape_html(&channel.hostname),
       health_class,
       health,
@@ -410,6 +419,7 @@ mod tests {
       state: ServiceState::Running,
       channels: vec![
         ChannelStatus {
+          listener: None,
           session: Some(crate::service::SessionDiagnostics {
             active_relays: 2,
             rtt_ms: Some(42),
@@ -425,6 +435,7 @@ mod tests {
           health: ChannelHealth::Connected,
         },
         ChannelStatus {
+          listener: None,
           session: None,
           name: "reverse".into(),
           hostname: "edge-gateway".into(),
@@ -480,6 +491,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          listener: None,
           session: None,
           name: "gateway <prod>".into(),
           hostname: "edge".into(),
@@ -521,6 +533,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          listener: None,
           session: None,
           name: "db".into(),
           hostname: "db".into(),

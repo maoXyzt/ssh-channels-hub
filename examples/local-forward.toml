@@ -8,6 +8,7 @@
 # Start locally: ssh-channels-hub start -c examples/local-forward.toml
 # Local: psql -h 127.0.0.1 -p 15432 -U postgres
 
+# Alternatively use local = "127.0.0.1:0" and run ssh-channels-hub port postgres.
 [[channels]]
 name      = "postgres"
 hostname  = "my-server"

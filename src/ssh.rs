@@ -502,7 +502,7 @@ pub struct SshManager {
   /// Live channel health, shared with the spawned connection-group loop. Uses
   /// `std::sync::Mutex` because we only hold the lock for state writes
   /// and release the lock before any `.await`.
-  health: Vec<Arc<StdMutex<ChannelHealth>>>,
+  health: Vec<ChannelCell>,
 }
 
 impl SshManager {
@@ -510,7 +510,7 @@ impl SshManager {
   pub fn new(configs: Vec<ChannelConfig>, reconnection_config: ReconnectionConfig) -> Self {
     let health = configs
       .iter()
-      .map(|_| Arc::new(StdMutex::new(ChannelHealth::Stopped)))
+      .map(|_| Arc::new(StdMutex::new(ChannelRuntime::default())))
       .collect();
     Self {
       configs,
@@ -695,7 +695,7 @@ impl SshManager {
     configs: &[ChannelConfig],
     reconnection_config: &ReconnectionConfig,
     cancel: CancellationToken,
-    health: Vec<Arc<StdMutex<ChannelHealth>>>,
+    health: Vec<ChannelCell>,
     has_ever_connected: &[AtomicBool],
     metrics: &watch::Sender<Metrics>,
     sockets: &local::SocketFiles,
@@ -742,7 +742,7 @@ impl SshManager {
   async fn establish_connection(
     configs: &[ChannelConfig],
     cancel: CancellationToken,
-    health: Vec<Arc<StdMutex<ChannelHealth>>>,
+    health: Vec<ChannelCell>,
     has_ever_connected: &[AtomicBool],
     metrics: Metrics,
     sockets: &local::SocketFiles,
@@ -840,11 +840,22 @@ impl SshManager {
         match sockets
           .bind(&listen)
           .await
+          .and_then(|listener| {
+            let bound = match &listener {
+              local::Listener::Tcp(socket) => {
+                let addr = socket.local_addr()?;
+                Endpoint::tcp(&addr.ip().to_string(), addr.port())
+              }
+              #[cfg(unix)]
+              local::Listener::Unix(_) => listen.clone(),
+            };
+            Ok((listener, bound))
+          })
           .map_err(|error| AppError::SshChannel(format!("Failed to bind {listen}: {error}")))
         {
-          Ok(listener) => {
-            info!(channel=%config.name,%listen,"Local listener started");
-            set_health(channel_health, ChannelHealth::Connected);
+          Ok((listener, bound)) => {
+            info!(channel=%config.name,%listen,%bound,"Local listener started");
+            publish_listener(channel_health, bound);
             let metrics = metrics.clone();
             let slots = slots.clone();
             let session = session.clone();
@@ -943,38 +954,47 @@ impl SshManager {
   }
 }
 
-/// Briefly lock and overwrite the health cell. Logs and swallows poison: the
-/// reconnect loop should never abort just because a previous panic poisoned
-/// the mutex — losing one badge update is preferable to taking the whole
-/// channel down.
-fn set_health(cell: &Arc<StdMutex<ChannelHealth>>, next: ChannelHealth) {
-  match cell.lock() {
-    Ok(mut g) => *g = next,
-    Err(poisoned) => *poisoned.into_inner() = next,
-  }
+/// A snapshot must never combine a new health state with a previous bind.
+#[derive(Default, Clone)]
+struct ChannelRuntime {
+  health: ChannelHealth,
+  listener: Option<Endpoint>,
+}
+type ChannelCell = Arc<StdMutex<ChannelRuntime>>;
+
+fn publish_listener(cell: &ChannelCell, listener: Endpoint) {
+  *cell.lock().unwrap_or_else(|e| e.into_inner()) = ChannelRuntime {
+    health: ChannelHealth::Connected,
+    listener: Some(listener),
+  };
 }
 
-fn set_all_health(cells: &[Arc<StdMutex<ChannelHealth>>], next: ChannelHealth) {
+fn set_health(cell: &ChannelCell, next: ChannelHealth) {
+  *cell.lock().unwrap_or_else(|e| e.into_inner()) = ChannelRuntime {
+    health: next,
+    listener: None,
+  };
+}
+
+fn set_all_health(cells: &[ChannelCell], next: ChannelHealth) {
   for cell in cells {
     set_health(cell, next.clone());
   }
 }
 
-fn set_failed_unless_already(cell: &Arc<StdMutex<ChannelHealth>>, error: &str) {
-  let set_if_needed = |health: &mut ChannelHealth| {
-    if !matches!(health, ChannelHealth::Failed { .. }) {
-      *health = ChannelHealth::Failed {
-        error: error.to_string(),
-      };
-    }
-  };
-  match cell.lock() {
-    Ok(mut health) => set_if_needed(&mut health),
-    Err(poisoned) => set_if_needed(&mut poisoned.into_inner()),
+fn set_failed_unless_already(cell: &ChannelCell, error: &str) {
+  let mut state = cell.lock().unwrap_or_else(|e| e.into_inner());
+  if !matches!(state.health, ChannelHealth::Failed { .. }) {
+    *state = ChannelRuntime {
+      health: ChannelHealth::Failed {
+        error: error.to_owned(),
+      },
+      listener: None,
+    };
   }
 }
 
-fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>) -> ChannelStatus {
+fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus {
   let (direction, local, remote) = match &config.params {
     ChannelTypeParams::Stream {
       direction,
@@ -1012,11 +1032,10 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
       format!("{}:{}", remote_bind_host, remote_bind_port),
     ),
   };
-  let health = health
-    .lock()
-    .map(|value| value.clone())
-    .unwrap_or(ChannelHealth::Stopped);
+  let ChannelRuntime { health, listener } =
+    health.lock().unwrap_or_else(|e| e.into_inner()).clone();
   ChannelStatus {
+    listener,
     session: None,
     name: config.name.clone(),
     hostname: config.hostname.clone(),
@@ -1047,7 +1066,7 @@ async fn register_reverse(
   session: &mut client::Handle<ClientHandler>,
   config: &ChannelConfig,
   reverse_routes: &watch::Sender<ReverseRoutes>,
-  health: Arc<StdMutex<ChannelHealth>>,
+  health: ChannelCell,
   has_ever_connected: &AtomicBool,
 ) -> Result<()> {
   let (remote, target) = match &config.params {
@@ -1115,6 +1134,13 @@ async fn register_reverse(
     let retry_denial = remote.unix_path().is_none() && has_ever_connected.load(Ordering::Relaxed);
     map_forward_error(error, retry_denial)
   })?;
+  let mut bound = remote.clone();
+  if let ReverseBind::Tcp(port) = &bind {
+    bound.port = u16::try_from(*port)
+      .ok()
+      .filter(|p| *p != 0)
+      .ok_or_else(|| AppError::SshChannel(format!("Invalid remote listener port: {port}")))?;
+  }
   has_ever_connected.store(true, Ordering::Relaxed);
 
   let destination = ReverseDestination {
@@ -1122,9 +1148,17 @@ async fn register_reverse(
     target,
   };
   let local = destination.local_addr();
-  reverse_routes.send_modify(|routes| {
+  if !reverse_routes.send_if_modified(|routes| {
+    if routes.contains_key(&bind) {
+      return false;
+    }
     routes.insert(bind.clone(), destination);
-  });
+    true
+  }) {
+    return Err(AppError::SshChannel(format!(
+      "Duplicate reverse listener {bound}"
+    )));
+  }
 
   info!(
       channel = %config.name,
@@ -1132,7 +1166,7 @@ async fn register_reverse(
       local = %local,
       "Remote forward active (incoming connections will be bridged to local)"
   );
-  set_health(&health, ChannelHealth::Connected);
+  publish_listener(&health, bound);
   Ok(())
 }
 
@@ -1751,6 +1785,24 @@ mod tests {
     stream.read_exact(&mut response).await.unwrap();
     assert_eq!(&response, b"pong");
     server.await.unwrap();
+  }
+
+  #[test]
+  fn listener_is_cleared_on_loss_before_reassignment() {
+    let cell = ChannelCell::default();
+    publish_listener(&cell, Endpoint::tcp("localhost", 4101));
+    set_health(
+      &cell,
+      ChannelHealth::Reconnecting {
+        attempt: 1,
+        last_error: "closed".into(),
+      },
+    );
+    assert!(cell.lock().unwrap().listener.is_none());
+    publish_listener(&cell, Endpoint::tcp("localhost", 4102));
+    assert_eq!(cell.lock().unwrap().listener.as_ref().unwrap().port, 4102);
+    set_failed_unless_already(&cell, "failed");
+    assert!(cell.lock().unwrap().listener.is_none());
   }
 
   #[test]
