@@ -114,7 +114,7 @@ pushes skip it; release tag pushes run the actual publish job.
 
 #### 4.1 Switch to the release branch
 
-Merge the PRs intended for this release into `main` before continuing. Update the local branch and inspect the commits since the last release. Replace `v0.8.0` below with the previous release tag.
+Merge the PRs intended for this release into `main` before continuing. Update the local branch and inspect the commits since the last release. Replace `v0.8.0` below with the last published release tag.
 
 ```bash
 git switch main
@@ -140,8 +140,10 @@ Confirm that the preview reports it would update both Cargo files, create
 
 #### 4.3 Execute
 
+Run the command you previewed in 4.2 with `--execute` added. For a retry, preview the exact unused version first (for example, `cargo release 0.2.2` if `v0.2.1` failed). Replace `0.2.2` below with that same version.
+
 ```bash
-cargo release patch --execute
+cargo release 0.2.2 --execute
 ```
 
 This updates `Cargo.toml` and `Cargo.lock`, commits, creates an annotated tag,
@@ -153,6 +155,8 @@ Watch the [build workflow](https://github.com/maoXyzt/ssh-channels-hub/actions).
 The publishing jobs run independently once their dependencies pass. Confirm the GitHub Release archives and checksums, the new
 [crates.io version](https://crates.io/crates/ssh-channels-hub), and the new
 [PyPI version](https://pypi.org/project/ssh-channels-hub/).
+
+If an unpublished tag lies between releases, `git-cliff --latest` can omit earlier changes. Compare the GitHub Release notes with `git log --oneline v0.2.0..v0.2.2`, substituting the last published tag and the successful retry tag. Edit the release to add any missing changes, including those up to and including the failed tag.
 
 ### 5. Release safeguards
 
@@ -320,7 +324,7 @@ CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过�
 
 #### 4.1 切换到发版分支
 
-先将本次发版所需的 PR 合并到 `main`，再同步本地分支并检查自上次发版以来的提交。将下方 `v0.8.0` 替换为上次发布的标签。
+先将本次发版所需的 PR 合并到 `main`，再同步本地分支并检查自上次发版以来的提交。将下方 `v0.8.0` 替换为上次成功发布的标签。
 
 ```bash
 git switch main
@@ -350,8 +354,10 @@ cargo release 1.0.0          # 指定版本
 
 #### 4.3 真正执行
 
+在第 4.2 节已预览的命令末尾加上 `--execute`。重试时先预览明确指定的未占用版本。例如，若 `v0.2.1` 失败，可先运行 `cargo release 0.2.2`。将下方 `0.2.2` 替换为刚才预览的版本。
+
 ```bash
-cargo release patch --execute
+cargo release 0.2.2 --execute
 ```
 
 执行后 `cargo-release` 会自动:
@@ -369,6 +375,8 @@ cargo release patch --execute
    - GitHub Releases 出现 `v<new-version>`，挂着 3 份压缩包 + `.sha256`，body 是 git-cliff 渲染的 changelog
    - <https://crates.io/crates/ssh-channels-hub> 出现新版本
    - <https://pypi.org/project/ssh-channels-hub/> 出现新版本和 3 份 wheel
+
+两次发布之间若有未成功发布的标签，`git-cliff --latest` 可能漏掉较早的变更。用 `git log --oneline v0.2.0..v0.2.2` 对照 GitHub Release 说明，将两个标签分别替换为上次成功发布的标签和本次重试成功的标签。编辑发布说明，补齐遗漏的变更，包括失败标签所指提交及其之前的变更。
 
 ### 5. 防呆机制
 
