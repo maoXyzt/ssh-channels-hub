@@ -227,9 +227,9 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 | `generate -o draft.toml` | 根据 SSH 别名生成注释模板。加 `--force` 可替换已有普通文件。 |
 | `hosts` | 扫描 SSH config alias，显示本工具是否支持每个 host。脚本使用时可添加 `--format json`。 |
 
-`start -D` 等待服务就绪，SSH 连接状态请另用 `status` 查看。`restart` 先检查配置再停止旧实例。`stop` 等待关闭完成。退出后目录锁文件会保留。
+`start -D` 等待服务就绪，SSH 连接状态请另用 `status` 查看。`restart` 先检查配置再停止旧实例。`stop` 等待关闭完成。退出后实例锁文件会保留。
 
-管理自定义配置时，启动、查看和停止都使用同一个 `-c FILE`。同一目录下的配置共用 PID 和 IPC 端口文件，并行运行多个实例时请分目录存放。`hosts` 和 `generate` 用 `--ssh-config FILE` 指定 SSH 配置。
+管理自定义配置时，启动、查看和停止都使用同一个 `-c FILE`。同一目录下不同文件名的配置各自管理运行文件。并行运行时请避免监听地址冲突。升级前请用旧版程序停止使用自定义文件名的旧实例。`hosts` 和 `generate` 用 `--ssh-config FILE` 指定 SSH 配置。
 
 ## 延伸阅读
 

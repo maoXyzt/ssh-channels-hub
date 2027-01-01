@@ -269,16 +269,36 @@ fn run_dir(config_path: &Path) -> PathBuf {
     .to_path_buf()
 }
 
+/// Identity is the directory entry used by the CLI. Never resolve the file
+/// again during teardown: it may have been edited, removed or relinked.
+fn runtime_file(config: &Path, suffix: &str) -> PathBuf {
+  use sha2::{Digest, Sha256};
+  let name = config.file_name().unwrap_or_default();
+  let prefix = if name == "config.toml" {
+    "ssh-channels-hub".to_owned()
+  } else {
+    // Keep runtime names bounded even for long or non-UTF-8 config names.
+    let digest = Sha256::digest(name.as_encoded_bytes());
+    use std::fmt::Write;
+    let mut prefix = String::from("ssh-channels-hub-");
+    for byte in digest {
+      write!(prefix, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    prefix
+  };
+  run_dir(config).join(format!("{prefix}.{suffix}"))
+}
+
 fn pid_file_path(config_path: &Path) -> PathBuf {
-  run_dir(config_path).join("ssh-channels-hub.pid")
+  runtime_file(config_path, "pid")
 }
 
 fn port_file_path(config_path: &Path) -> PathBuf {
-  run_dir(config_path).join("ssh-channels-hub.port")
+  runtime_file(config_path, "port")
 }
 
 fn web_port_file_path(config_path: &Path) -> PathBuf {
-  run_dir(config_path).join("ssh-channels-hub.web.port")
+  runtime_file(config_path, "web.port")
 }
 
 /// Write PID file (plain text, one number) - standard for Linux daemons.

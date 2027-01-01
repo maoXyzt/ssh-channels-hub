@@ -44,6 +44,11 @@ impl Drop for Fixture {
     if self.0.join("ssh-channels-hub.pid").exists() {
       self.run(&["stop"]);
     }
+    for name in ["blue.toml", "green.toml"] {
+      if self.0.join(name).exists() {
+        self.run(&["-c", name, "stop"]);
+      }
+    }
     let _ = fs::remove_dir_all(&self.0);
   }
 }
@@ -135,4 +140,42 @@ fn stop_cleans_metadata_from_interrupted_startup() {
   }
   f.ok(&["stop"]);
   assert!(files.iter().all(|path| !path.exists()));
+}
+
+#[test]
+fn instances_in_one_directory_have_independent_lifecycles() {
+  let f = Fixture::new("instances");
+  f.configure("enabled=true\nport=0");
+  let running = |name: &str| {
+    let output = f.run(&["-c", name, "status", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    status["state"] == "Running"
+  };
+  for name in ["blue.toml", "green.toml"] {
+    fs::copy(f.0.join("config.toml"), f.0.join(name)).unwrap();
+  }
+  for name in ["config.toml", "blue.toml", "green.toml"] {
+    assert!(!running(name));
+    f.ok(&["-c", name, "start", "-D"]);
+    assert!(running(name));
+    assert!(!f.run(&["-c", name, "start", "-D"]).status.success());
+  }
+  let ports = fs::read_dir(&f.0)
+    .unwrap()
+    .filter_map(|e| {
+      let path = e.unwrap().path();
+      (path.extension()?.to_str()? == "port").then(|| fs::read_to_string(path).unwrap())
+    })
+    .collect::<std::collections::HashSet<_>>();
+  assert_eq!(ports.len(), 6);
+  let pid = fs::read(f.0.join("ssh-channels-hub.pid")).unwrap();
+  f.ok(&["-c", "blue.toml", "restart"]);
+  f.ok(&["-c", "green.toml", "stop"]);
+  assert!(running("blue.toml"));
+  assert!(!running("green.toml"));
+  assert_eq!(fs::read(f.0.join("ssh-channels-hub.pid")).unwrap(), pid);
+  f.ok(&["stop"]);
+  assert!(running("blue.toml"));
+  f.ok(&["-c", "blue.toml", "stop"]);
 }

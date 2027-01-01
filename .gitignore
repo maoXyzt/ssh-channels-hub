@@ -92,3 +92,4 @@ config.toml
 *.pid
 *.port
 ssh-channels-hub.lock
+ssh-channels-hub-*.lock

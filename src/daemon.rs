@@ -1,5 +1,5 @@
 //! Process lifetime and the one-shot startup reply for detached services.
-use super::{pid_file_path, port_file_path, run_dir, web_port_file_path};
+use super::{pid_file_path, port_file_path, runtime_file, web_port_file_path};
 use anyhow::{Context, Result, bail};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn try_lock(config: &Path) -> Result<Option<File>> {
     .truncate(false)
     .read(true)
     .write(true)
-    .open(run_dir(config).join("ssh-channels-hub.lock"))
+    .open(runtime_file(config, "lock"))
     .context("Open service lock")?;
   match file.try_lock() {
     Ok(()) => Ok(Some(file)),
@@ -38,7 +38,7 @@ fn try_lock(config: &Path) -> Result<Option<File>> {
 
 impl Instance {
   pub fn acquire(config: &Path) -> Result<Self> {
-    let lock = try_lock(config)?.context("Service already running in this directory")?;
+    let lock = try_lock(config)?.context("Service already running for this configuration")?;
     // Older releases do not participate in locking.
     if let Some(port) = read_port(config)? {
       let addr = ([127, 0, 0, 1], port).into();
@@ -216,7 +216,7 @@ mod tests {
     );
     assert!(try_lock(&config).unwrap().is_none());
     drop(instance);
-    std::fs::remove_dir_all(run_dir(&config)).unwrap();
+    std::fs::remove_dir_all(crate::run_dir(&config)).unwrap();
   }
 
   #[tokio::test]
@@ -244,6 +244,6 @@ mod tests {
     })
     .await
     .unwrap();
-    std::fs::remove_dir_all(run_dir(&config)).unwrap();
+    std::fs::remove_dir_all(crate::run_dir(&config)).unwrap();
   }
 }

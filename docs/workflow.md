@@ -36,11 +36,11 @@ SSH setup runs asynchronously. Check `status` for each channel after startup. A 
 
 #### `stop`
 
-The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. The client checks the acknowledgment and waits for runtime file cleanup and the directory lock to be released. Shutdown has a 15-second deadline. If a legacy service acknowledges shutdown without holding the directory lock, the command reports unconfirmed shutdown and skips automatic restart. Verify that the old process has exited before starting again. A refused connection permits stale file cleanup only when the directory is unlocked.
+The client reads the instance port file next to the config and requests cancellation over loopback TCP. The client checks the acknowledgment and waits for runtime file cleanup and the instance lock to be released. Shutdown has a 15-second deadline. If a legacy service acknowledges shutdown without holding the instance lock, the command reports unconfirmed shutdown and skips automatic restart. Verify that the old process has exited before starting again. A refused connection permits stale file cleanup only when the instance lock is free.
 
 #### `restart`
 
-The client checks the config, SSH aliases, jump prerequisites and route conflicts before stopping the old service. It waits for shutdown before launching the replacement. Runtime failures such as occupied ports can still prevent startup. Use separate directories for concurrent instances. The empty `ssh-channels-hub.lock` file stays in place even when unlocked.
+The client checks the config, SSH aliases, jump prerequisites and route conflicts before stopping the old service. It waits for shutdown before launching the replacement. Runtime failures such as occupied ports can still prevent startup. Each filename selects its own instance in the same directory. The default `config.toml` keeps `ssh-channels-hub.{lock,pid,port,web.port}`. Other names use `ssh-channels-hub-<SHA256 of filename>` as the prefix. Use the same filename and spelling for all commands. Symlink aliases have separate identities. The empty lock stays in place after shutdown. Stop custom-config daemons with the old binary before upgrading.
 
 #### `status`
 
@@ -199,11 +199,11 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 #### `stop`
 
-客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。客户端核对回执，等待运行文件清理及目录锁释放，最多等待 15 秒。旧版实例未持有目录锁时，即使收到回执也会提示无法确认关闭，并跳过自动重启。请确认旧进程已退出后再启动。连接被拒且目录未锁定时才能清理残留文件。
+客户端读取配置旁对应实例的端口文件，通过回环 TCP 发送停止请求。客户端核对回执，等待运行文件清理及实例锁释放，最多等待 15 秒。旧版实例未持有实例锁时，即使收到回执也会提示无法确认关闭，并跳过自动重启。请确认旧进程已退出后再启动。连接被拒且实例未锁定时才能清理残留文件。
 
 #### `restart`
 
-客户端先检查配置、SSH 别名、跳板环境及路由冲突。旧服务关闭后才启动新实例。端口被占用等运行时问题仍可能导致启动失败。并行实例应使用不同目录。空文件 `ssh-channels-hub.lock` 在锁释放后仍保留。
+客户端先检查配置、SSH 别名、跳板环境及路由冲突。旧服务关闭后才启动新实例。端口被占用等运行时问题仍可能导致启动失败。同一目录下每个文件名对应独立实例。`config.toml` 沿用 `ssh-channels-hub.{lock,pid,port,web.port}`，其他配置使用 `ssh-channels-hub-<文件名的 SHA256>` 前缀。请始终使用相同的文件名和大小写，符号链接别名对应独立实例。空锁文件在退出后保留。升级前请用旧版程序停止使用自定义配置名的旧实例。
 
 #### `status`
 

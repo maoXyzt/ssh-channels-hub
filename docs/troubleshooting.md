@@ -51,7 +51,7 @@ Check the destination from the machine that dials it. For `local->remote` this i
 | Symptom | Next check |
 |---|---|
 | `Connected` but the request fails | Confirm the application protocol, port and hostname. Try the same request directly at the destination. Check the server’s forwarding policy. |
-| `status` shows a different service | Check `-c FILE`. Instances in one directory share PID and port files. Start each in its own directory. |
+| `status` shows a different service | Check `-c FILE`. Use the exact filename used at startup, including case and symlink spelling. |
 | Proxy client bypasses the tunnel | Check `NO_PROXY` and `no_proxy`. Use the explicit proxy commands in the [examples](../examples/README.md#http--mixed). |
 | Routes recover together | Compatible channels share an SSH session. Compare the previous disconnect reason and retry state in `status -w`. |
 
@@ -156,7 +156,7 @@ Detailed validation messages are listed in the
 | 现象 | 下一步 |
 |---|---|
 | `Connected` 但请求失败 | 核对协议、端口和主机名。在目标侧直接发起相同请求，并检查服务器转发策略。 |
-| `status` 显示另一组通道 | 检查 `-c FILE`。同一目录共用 PID 和端口文件，请将并行实例分目录运行。 |
+| `status` 显示另一组通道 | 检查 `-c FILE`。文件名、大小写和符号链接应与启动时一致。 |
 | 代理客户端绕过隧道 | 检查 `NO_PROXY` 和 `no_proxy`。使用[示例](../examples/README-zh.md#http--mixed)中的显式代理命令。 |
 | 多条通道同时重连 | 兼容通道共享 SSH 会话。用 `status -w` 对照上次断线原因和重试状态。 |
 
