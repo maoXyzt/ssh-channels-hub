@@ -85,6 +85,10 @@ Parses config.toml and resolves every `[[channels]]` entry against
 unparseable ports, and hosts that need a password but have no
 [auth.<alias>] block.")]
   Validate {
+    /// Fail on configuration or jump-host preflight warnings.
+    #[arg(long)]
+    strict: bool,
+
     /// config.toml to validate (overrides -c).
     config: Option<PathBuf>,
   },
@@ -93,14 +97,18 @@ unparseable ports, and hosts that need a password but have no
   #[command(long_about = "\
 Reads ~/.ssh/config and writes a config.toml with one commented-out
 `[[channels]]` template per Host alias, plus stub [auth.<alias>]
-blocks for hosts that have no IdentityFile. Choose a new output path to avoid
-overwriting an existing configuration.")]
+blocks for hosts that have no IdentityFile. Use --force to replace an existing
+regular output file. The input SSH configuration is protected.")]
   Generate {
     /// SSH config to read (default: ~/.ssh/config).
     #[arg(short, long, value_name = "FILE")]
     ssh_config: Option<PathBuf>,
 
-    /// Output path (default: ./config.toml). Overwrites any existing file.
+    /// Replace an existing regular output file.
+    #[arg(long)]
+    force: bool,
+
+    /// Output path (default: ./config.toml).
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
   },

@@ -235,5 +235,5 @@ Host private-server
 ## 8. 安全与排查
 
 - 远端端口只供可信用户使用。确认 sshd 允许远程转发，并检查实际监听地址，尤其是共享服务器上的无认证代理。
-- `validate` 通过只表示配置能解析。启动后用 `ssh-channels-hub status -c my-tunnel.toml` 查看连接状态。若端口已被占用，修改监听端口及对应的验证命令。
+- `validate` 检查配置。`validate --strict my-tunnel.toml` 遇到警告也会返回失败。启动后用 `ssh-channels-hub status -c my-tunnel.toml` 查看连接状态。若端口已被占用，修改监听端口及对应的验证命令。
 - `test` 检查运行状态、本机监听和反向注册。反向转发需要登录远端执行示例中的验证命令。若隧道已连接但请求失败，先在负责连接目标的机器上检查 DNS 和目标服务。

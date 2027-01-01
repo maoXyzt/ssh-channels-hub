@@ -3,7 +3,7 @@ use crate::ssh_config;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const WEB_HOST: &str = "127.0.0.1";
 
@@ -623,16 +623,57 @@ impl ConnectionConfig {
 impl AppConfig {
   /// Load configuration from a TOML file
   pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self> {
-    let content = std::fs::read_to_string(path.as_ref())
-      .map_err(|e| AppError::Config(format!("Failed to read config file: {}", e)))?;
-
-    let config: AppConfig = toml::from_str(&content)
-      .map_err(|e| AppError::Config(format!("Failed to parse config: {}", e)))?;
-
+    let config = Self::load(path.as_ref(), |_| {})?;
     for channel in &config.channels {
       channel.validate()?;
     }
     Ok(config)
+  }
+
+  fn load(path: &Path, mut ignored: impl FnMut(serde_ignored::Path<'_>)) -> Result<Self> {
+    let content = std::fs::read_to_string(path)
+      .map_err(|e| AppError::Config(format!("Failed to read config file: {e}")))?;
+    let parse_error = |e| AppError::Config(format!("Failed to parse config: {e}"));
+    let de = toml::Deserializer::parse(&content).map_err(parse_error)?;
+    serde_ignored::deserialize(de, &mut ignored).map_err(parse_error)
+  }
+
+  /// Parse and collect warnings before checking individual channel semantics.
+  /// Callers must validate the channels before using the configuration.
+  pub fn load_for_validation(path: &Path) -> Result<(Self, Vec<String>)> {
+    let mut warnings = Vec::new();
+    let config = Self::load(path, |key| {
+      warnings.push(format!("Unknown configuration field: {key}"))
+    })?;
+    let mut names = HashMap::new();
+    for (index, channel) in config.channels.iter().enumerate() {
+      let name = channel.name.trim();
+      let number = index + 1;
+      if name.is_empty() {
+        warnings.push(format!("Channel #{number} has a blank name"));
+      } else if let Some(first) = names.get(name) {
+        warnings.push(format!(
+          "Duplicate channel name {name:?} in channels #{first} and #{number}"
+        ));
+      } else {
+        names.insert(name, number);
+      }
+    }
+    let mut unused = config
+      .auth
+      .keys()
+      .filter(|alias| {
+        !config
+          .channels
+          .iter()
+          .any(|channel| &channel.hostname == *alias)
+      })
+      .collect::<Vec<_>>();
+    unused.sort();
+    for alias in unused {
+      warnings.push(format!("Unused authentication override for {alias:?}"));
+    }
+    Ok((config, warnings))
   }
 
   /// Default config file candidates (first existing wins; if none exist, first is used).

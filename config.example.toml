@@ -5,6 +5,7 @@
 # replace example-server and example-server2 with your own Host aliases
 # and remove the channels you do not need.
 # Validate before starting: ssh-channels-hub validate config.toml
+# Add --strict to fail on warnings. Give each channel a unique, nonblank name.
 # Keep credentials private. Never commit a populated copy.
 # This file defines:
 #   - which channels to bring up
