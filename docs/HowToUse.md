@@ -110,7 +110,7 @@ After startup:
 2. Connections to server port `8022` travel through SSH to local port `80`.
 3. On the server, run `curl --noproxy '*' http://127.0.0.1:8022/`. Verify the actual listener address. OpenSSH's `GatewayPorts yes` can force wildcard binding. Use `no` or `clientspecified` to preserve loopback binding.
 
-`ssh-channels-hub test` checks local listeners only. Test `remote->local`
+`ssh-channels-hub test` checks live status, local listeners and reverse registrations. Test `remote->local`
 channels from the server side.
 
 #### Access a fixed HTTPS/WSS service
@@ -584,7 +584,7 @@ local     = "80"                # 收到连接桥接到本机 127.0.0.1:80
 2. 任何对「服务器:8022」的连接，流量经 SSH 隧道到本机 `127.0.0.1:80`
 3. 在远端执行 `curl --noproxy '*' http://127.0.0.1:8022/`，并核对实际监听地址。OpenSSH 的 `GatewayPorts yes` 可能会强制监听所有接口。要保留回环绑定，请使用 `no` 或 `clientspecified`。
 
-`ssh-channels-hub test` 只探测本机监听器，反向转发需在远端实际请求。
+`ssh-channels-hub test` 检查运行状态、本机监听和反向注册，反向转发需在远端实际请求。
 
 #### 访问固定的 HTTPS/WSS 服务
 

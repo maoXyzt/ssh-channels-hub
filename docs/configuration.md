@@ -109,8 +109,7 @@ The listener binds relative to the open directory. Outside macOS this requires
 `/proc/self/fd` and a socket filename short enough for the descriptor path.
 The daemon binds a free path, sets mode
 `0600` and checks the device and inode before unlinking on shutdown or reconnect.
-After a crash, check for a stale socket before restarting. The CLI test only
-checks whether a local socket accepts connections.
+After a crash, check for a stale socket before restarting. The CLI test checks channel status and whether a local socket accepts connections.
 Remote sockets require SSH streamlocal support. Check server forwarding policy
 and permissions. Duplicate listener paths on the same SSH route are rejected. The client never removes remote files. If a remote listener
 path remains occupied, check the owner and active listeners before clearing it.
@@ -672,7 +671,7 @@ strict = false
 程序通过已打开的目录绑定监听器。在 macOS 以外的 Unix 系统上，需要能访问 `/proc/self/fd`，
 文件名还需为描述符路径前缀留出空间。程序只绑定空闲路径，设置权限为 `0600`，
 停止或重连时核对设备号和 inode 再清理。异常退出后请检查是否有残留文件。
-CLI 的 test 命令只检查本机套接字能否接受连接。
+CLI 的 test 命令检查通道状态和本机套接字能否接受连接。
 远端需要 SSH 服务器支持并允许 streamlocal 转发。同一 SSH 路由不能重复监听相同路径。客户端不会删除远端文件。
 远端监听路径被占用时，请先检查文件所有者及实际监听情况，再决定是否清理。
 

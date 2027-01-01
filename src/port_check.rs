@@ -53,74 +53,40 @@ pub async fn check_ports(endpoints: &[(String, u16)]) -> Result<Vec<(String, u16
   Ok(occupied)
 }
 
-/// Test if a TCP connection can be established to a port
-/// This is useful for verifying that a port forwarding channel is actually working
+/// A connect-only listener check. No application data is sent.
 pub async fn test_port_connection(host: &str, port: u16) -> Result<bool> {
-  let addr = format!("{}:{}", host, port);
+  let target = probe_host(host);
+  Ok(matches!(
+    timeout(Duration::from_secs(2), TcpStream::connect((target, port))).await,
+    Ok(Ok(_))
+  ))
+}
 
-  // Try to connect with a timeout
-  match timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await {
-    Ok(Ok(_)) => Ok(true),
-    Ok(Err(_)) => Ok(false),
-    Err(_) => Ok(false), // Timeout
+fn probe_host(host: &str) -> &str {
+  match host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
+    Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
+    Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
+    _ => host,
   }
 }
 
-/// Test if an SSH tunnel is actually working by attempting to send/receive data
-/// This detects cases where the local port is listening but the SSH connection is dead
+/// Compatibility alias. A successful connection does not verify the SSH route.
+#[allow(dead_code)] // Public library API, unused by the CLI.
 pub async fn test_tunnel_connection(host: &str, port: u16) -> Result<bool> {
-  use tokio::io::AsyncWriteExt;
-
-  let addr = format!("{}:{}", host, port);
-
-  // Try to connect with a timeout
-  let mut stream = match timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await {
-    Ok(Ok(s)) => s,
-    Ok(Err(_)) => return Ok(false),
-    Err(_) => return Ok(false), // Timeout
-  };
-
-  // Try to send a small amount of data to verify the tunnel is working
-  // If the SSH connection is dead, this will fail with connection reset
-  match timeout(Duration::from_secs(1), stream.write_all(b"X")).await {
-    Ok(Ok(_)) => {
-      // Successfully sent data, tunnel appears to be working
-      Ok(true)
-    }
-    Ok(Err(e)) => {
-      // Check if it's a connection reset error (SSH tunnel is dead)
-      if e.kind() == std::io::ErrorKind::ConnectionReset
-        || e.kind() == std::io::ErrorKind::BrokenPipe
-      {
-        Ok(false)
-      } else {
-        // Other error, but connection was established, so consider it working
-        Ok(true)
-      }
-    }
-    Err(_) => {
-      // Timeout on write, but connection was established
-      // This might happen if the remote service doesn't respond, but tunnel is working
-      Ok(true)
-    }
-  }
+  test_port_connection(host, port).await
 }
-
-// /// Test multiple port connections and return results
-// pub async fn test_port_connections(connections: &[(String, u16)]) -> Vec<(String, u16, bool)> {
-//     let mut results = Vec::new();
-
-//     for (host, port) in connections {
-//         let connected = test_port_connection(host, *port).await.unwrap_or(false);
-//         results.push((host.clone(), *port, connected));
-//     }
-
-//     results
-// }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn probes_wildcard_listeners_on_loopback() {
+    assert_eq!(probe_host("0.0.0.0"), "127.0.0.1");
+    assert_eq!(probe_host("::"), "::1");
+    assert_eq!(probe_host("::ffff:0.0.0.0"), "127.0.0.1");
+    assert_eq!(probe_host("2001:db8::1"), "2001:db8::1");
+  }
 
   #[tokio::test]
   async fn test_port_check() {

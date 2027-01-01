@@ -126,7 +126,7 @@ pub async fn spawn(config: &Path, debug: bool) -> Result<()> {
   reply
 }
 
-fn read_port(config: &Path) -> Result<Option<u16>> {
+pub(super) fn read_port(config: &Path) -> Result<Option<u16>> {
   let path = port_file_path(config);
   let meta = match std::fs::symlink_metadata(&path) {
     Ok(m) => m,

@@ -47,7 +47,7 @@ daemon modes, runtime files, IPC, Web status, logging, and shutdown.
 - `config.rs` parses TOML and builds runtime channel configuration.
 - `ssh_config.rs` resolves OpenSSH aliases, defaults, keys, and jump chains.
 - `host_check.rs` evaluates aliases for the `hosts` command.
-- `port_check.rs` checks listener availability and probes active tunnels.
+- `port_check.rs` checks TCP bind availability and makes connect-only probes after the CLI verifies live channel status.
 
 Configuration is fully resolved before network tasks start. This keeps invalid
 aliases, endpoints, authentication, and jump-host setup out of the runtime
@@ -201,7 +201,7 @@ Web 状态、日志和关闭流程。
 - `config.rs` 解析 TOML 并生成运行时 channel 配置。
 - `ssh_config.rs` 解析 OpenSSH alias、默认值、密钥和跳板链。
 - `host_check.rs` 为 `hosts` 命令分析 alias 支持状态。
-- `port_check.rs` 检查监听地址并探测运行中的隧道。
+- `port_check.rs` 检查 TCP 监听地址是否可用，CLI 核对运行状态后只建立连接，不发送应用数据。
 
 所有配置都在网络任务启动前完成解析，避免无效 alias、endpoint、认证或跳板环境
 进入运行时连接循环。

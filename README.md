@@ -219,7 +219,7 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 | `stop` | Tell the running process to exit gracefully (via IPC). |
 | `restart` | Stop the running service, then restart it as a daemon. |
 | `status` | Show service state, per-channel health (Connecting / Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
-| `test` | Probe local listeners. Reverse channels are skipped. Use an application client for [end-to-end testing](docs/testing.md). |
+| `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
 | `validate` | Resolve every channel against `~/.ssh/config` and report any problems. |
 | `generate -o draft.toml` | Write commented templates from SSH aliases. This replaces the output file. |
 | `hosts` | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output. |

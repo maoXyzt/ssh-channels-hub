@@ -18,7 +18,7 @@ use clap::Parser;
 use cli::{Cli, Commands, HostOutputFormat};
 use config::AppConfig;
 use host_check::{HostSupportReport, HostSupportStatus, analyze_hosts};
-use port_check::{test_port_connection, test_tunnel_connection};
+use port_check::test_port_connection;
 use service::{ServiceManager, ServiceState};
 use ssh_config::{default_ssh_config_path, parse_ssh_config};
 use std::path::{Path, PathBuf};
@@ -455,10 +455,13 @@ async fn handle_ipc_connection(
 
 /// Read port file (plain text) and connect to main process to fetch status.
 async fn query_status_via_ipc(config_path: &Path) -> AnyhowResult<service::ServiceStatus> {
-  let port_path = port_file_path(config_path);
-  let content =
-    std::fs::read_to_string(&port_path).context("Read port file (is service running?)")?;
-  let port: u16 = content.trim().parse().context("Parse port file")?;
+  let port = daemon::read_port(config_path)
+    .context("Read port file")?
+    .context("Read port file (is service running?)")?;
+  query_status_port(port).await
+}
+
+async fn query_status_port(port: u16) -> AnyhowResult<service::ServiceStatus> {
   let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
     .await
     .context("Connect to service (is it running?)")?;
@@ -947,116 +950,128 @@ fn render_hosts_table(ssh_config_path: &Path, reports: &[HostSupportReport]) {
   }
 }
 
-/// Handle test command - verify channels are working
-async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
+fn matches_channel(conn: &config::ConnectionConfig, row: &service::ChannelStatus) -> bool {
+  // Older IPC snapshots render TCP IPv6 addresses without brackets.
+  fn endpoint_matches(endpoint: &config::Endpoint, value: &str) -> bool {
+    endpoint.to_string() == value
+      || (endpoint.unix_path().is_none()
+        && endpoint.host.contains(':')
+        && format!("{}:{}", endpoint.host, endpoint.port) == value)
+  }
+  conn.name == row.name
+    && conn.hostname == row.hostname
+    && conn.direction == row.direction
+    && conn.mode == row.mode
+    && endpoint_matches(&conn.remote, &row.remote)
+    && match &conn.local {
+      Some(local) => endpoint_matches(local, &row.local),
+      None => conn.mode.label() == row.local,
+    }
+}
+
+async fn check_channel(
+  conn: &config::ConnectionConfig,
+  rows: &mut Vec<service::ChannelStatus>,
+) -> AnyhowResult<&'static str> {
+  let mut matches = rows
+    .iter()
+    .enumerate()
+    .filter(|(_, row)| matches_channel(conn, row));
+  let (index, _) = matches
+    .next()
+    .context("no matching channel in the running service")?;
+  anyhow::ensure!(
+    matches.next().is_none(),
+    "ambiguous channel in the running service"
+  );
+  let row = rows.swap_remove(index);
+  anyhow::ensure!(
+    row.health.is_connected(),
+    "channel is not connected ({:?})",
+    row.health
+  );
+  let Some(local) = conn.listener() else {
+    return Ok("remote listener registered (reported by service)");
+  };
+  #[cfg(unix)]
+  if let Some(path) = local.unix_path() {
+    tokio::time::timeout(
+      Duration::from_secs(2),
+      tokio::net::UnixStream::connect(path),
+    )
+    .await
+    .context("local socket timed out")?
+    .context("local socket unavailable")?;
+    return Ok("connected channel, local socket accepted a connection");
+  }
+  anyhow::ensure!(
+    test_port_connection(&local.host, local.port).await?,
+    "local listener {local} unavailable"
+  );
+  Ok("connected channel, local TCP listener accepted a connection")
+}
+
+fn overlaps_ipc(ip: std::net::IpAddr) -> bool {
+  let ip = ip.to_canonical();
+  ip.is_unspecified() || ip == std::net::Ipv4Addr::LOCALHOST
+}
+
+async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
   ui::header("🧪", "Testing channels");
   ui::kv_dim("Config", config_path.display());
-
   let config = AppConfig::from_file(&config_path).context("Failed to load configuration")?;
-
   if config.channels.is_empty() {
-    println!();
     ui::warn("No channels configured.");
-    ui::hint("Run `ssh-channels-hub generate` to scaffold one.");
     return Ok(());
   }
-
-  // Validate before skipping channels without a local listener.
-  for conn in &config.channels {
-    conn.validate()?;
-  }
-
-  let total = config.channels.len();
-  ui::kv("Channels", total);
-  println!();
-
-  let mut passed = 0usize;
-  let mut failed = 0usize;
-  let mut skipped = 0usize;
-
-  for conn in &config.channels {
-    let Some(local) = conn.listener() else {
-      println!(
-        "  ⏭ {} (remote→local) — skipped, test only covers local listeners",
-        conn.name
+  let port = daemon::read_port(&config_path)?
+    .context("Cannot verify channels without live service status")?;
+  // Do not send an IPC command to a configured listener via stale metadata.
+  for local in config.channels.iter().filter_map(|c| c.listener()) {
+    if local.port == port && local.unix_path().is_none() {
+      let mut addresses = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((local.host.as_str(), port)),
+      )
+      .await
+      .context("Listener lookup timed out")??
+      .peekable();
+      anyhow::ensure!(
+        addresses.peek().is_some(),
+        "Could not resolve local listener {local}"
       );
-      skipped += 1;
-      continue;
-    };
-    let label = format!("{} ({} → {})", conn.name, local, conn.remote);
-    #[cfg(unix)]
-    if let Some(path) = local.unix_path() {
-      if matches!(
-        tokio::time::timeout(
-          Duration::from_secs(2),
-          tokio::net::UnixStream::connect(path)
-        )
-        .await,
-        Ok(Ok(_))
-      ) {
-        ui::success(format!("{label} — local socket accepted a connection"));
-        passed += 1;
-      } else {
-        ui::fail(format!("{label} — local socket unavailable"));
-        failed += 1;
-      }
-      continue;
-    }
-    let listening = test_port_connection(&local.host, local.port).await;
-    match listening {
-      Ok(false) => {
-        ui::fail(format!("{} — port not listening", label));
-        failed += 1;
-        continue;
-      }
-      Err(e) => {
-        ui::fail(format!("{} — error checking port: {}", label, e));
-        failed += 1;
-        continue;
-      }
-      Ok(true) => match test_tunnel_connection(&local.host, local.port).await {
-        Ok(true) => {
-          ui::success(format!("{} — tunnel working", label));
-          passed += 1;
-        }
-        Ok(false) => {
-          ui::fail(format!(
-            "{} — tunnel dead (SSH connection may be broken)",
-            label
-          ));
-          failed += 1;
-        }
-        Err(e) => {
-          ui::fail(format!("{} — error testing tunnel: {}", label, e));
-          failed += 1;
-        }
-      },
+      anyhow::ensure!(
+        !addresses.any(|addr| overlaps_ipc(addr.ip())),
+        "IPC port overlaps a configured local listener"
+      );
     }
   }
+  let mut status = tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
+    .await
+    .context("Timed out waiting for service status")?
+    .context("Cannot verify channels without live service status")?;
+  anyhow::ensure!(
+    status.state == ServiceState::Running,
+    "Service is not running"
+  );
 
-  println!();
-  ui::subheader("  Summary");
-  ui::kv("Passed", passed);
+  let mut failed = 0;
+  for conn in &config.channels {
+    match check_channel(conn, &mut status.channels).await {
+      Ok(message) => ui::success(format!("{} — {message}", conn.name)),
+      Err(error) => {
+        ui::fail(format!("{} — {error:#}", conn.name));
+        failed += 1;
+      }
+    }
+  }
+  ui::kv("Passed", config.channels.len() - failed);
   ui::kv("Failed", failed);
-  ui::kv("Skipped", skipped);
-
-  if failed == 0 {
-    println!();
-    ui::success("All testable channels are working.");
-    Ok(())
-  } else {
-    println!();
-    ui::fail(format!("{} channel(s) failed.", failed));
-    ui::subheader("  Troubleshooting:");
-    ui::hint(format!(
-      "Make sure the service is running: ssh-channels-hub status -c {}",
-      config_path.display()
-    ));
-    ui::hint("Check whether local ports are listening: `lsof -i -P -n | grep LISTEN`.");
-    ui::hint("Re-run with `--debug` to see SSH session logs.");
-    ui::hint("Verify the remote service is reachable from the SSH server itself.");
-    Err(anyhow::anyhow!("Some channels failed the connection test"))
-  }
+  ui::hint(
+    "Application reachability was not tested. Use a protocol client from the listener side.",
+  );
+  anyhow::ensure!(failed == 0, "{failed} channel check(s) failed");
+  Ok(())
 }
 
 #[cfg(test)]
@@ -1076,6 +1091,43 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn ipc_overlap_checks_resolved_addresses() {
+    for ip in [
+      "::ffff:0.0.0.0",
+      "::ffff:127.0.0.1",
+      "0.0.0.0",
+      "::",
+      "127.0.0.1",
+    ] {
+      assert!(overlaps_ipc(ip.parse().unwrap()));
+    }
+    for ip in ["127.0.0.2", "::1", "::ffff:127.0.0.2"] {
+      assert!(!overlaps_ipc(ip.parse().unwrap()));
+    }
+  }
+
+  #[test]
+  fn matches_legacy_ipv6_status_endpoints() {
+    let config: config::ConnectionConfig = toml::from_str(
+      r#"
+name="db"
+hostname="db-server"
+direction="local->remote"
+local="[::1]:3306"
+remote="db.internal:3306"
+"#,
+    )
+    .unwrap();
+    let mut row = ch("db", ChannelHealth::Connected);
+    row.local = "::1:3306".into();
+    assert!(matches_channel(&config, &row));
+    row.local = "[::1]:3306".into();
+    assert!(matches_channel(&config, &row));
+    row.local = "::1:3307".into();
+    assert!(!matches_channel(&config, &row));
   }
 
   fn round_trip(status: ServiceStatus) -> ServiceStatus {
