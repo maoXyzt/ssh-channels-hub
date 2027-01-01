@@ -177,12 +177,16 @@ fn local_url(endpoint: &str) -> Option<String> {
     return None;
   }
   let (host, port) = endpoint.rsplit_once(':')?;
+  if port == "0" {
+    return None;
+  }
   let host = host
     .strip_prefix('[')
     .and_then(|value| value.strip_suffix(']'))
     .unwrap_or(host);
   let host = match host {
-    "0.0.0.0" | "::" => WEB_HOST,
+    "0.0.0.0" => WEB_HOST,
+    "::" => "::1",
     other => other,
   };
   let host = if host.contains(':') {
@@ -249,6 +253,16 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
     } else {
       "Remote"
     };
+    let host_note = if channel.direction == Direction::RemoteToLocal
+      && channel
+        .listener
+        .as_ref()
+        .is_some_and(|l| l.unix_path().is_none())
+    {
+      " (requested host)"
+    } else {
+      ""
+    };
     let mode_badge = if is_gateway {
       "<span class=\"mode-badge\">HTTP Gateway · TLS</span>"
     } else {
@@ -259,7 +273,12 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
     } else {
       "Open local"
     };
-    let action = local_url(&channel.local)
+    let (local, remote) = match (&channel.listener, channel.direction) {
+      (Some(listener), Direction::LocalToRemote) => (listener.to_string(), channel.remote.clone()),
+      (Some(listener), Direction::RemoteToLocal) => (channel.local.clone(), listener.to_string()),
+      _ => (channel.local.clone(), channel.remote.clone()),
+    };
+    let action = local_url(&local)
       .map(|url| {
         if is_gateway {
           url.replacen("http://", "https://", 1)
@@ -286,18 +305,18 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
 
     let _ = write!(
       rows,
-      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}</td><td class=\"action\">{}</td></tr>",
+      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}{host_note}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}</td><td class=\"action\">{}</td></tr>",
       escape_html(&channel.name),
       direction_class,
       direction_arrow,
       direction_label,
       direction_transport,
       direction_class,
-      escape_html(&channel.local),
+      escape_html(&local),
       direction_class,
       channel.direction.as_arrow(),
       direction_arrow,
-      escape_html(&channel.remote),
+      escape_html(&remote),
       escape_html(&channel.hostname),
       health_class,
       health,
@@ -405,11 +424,50 @@ mod tests {
   use crate::service::{ChannelStatus, ServiceStatus};
 
   #[test]
+  fn assigned_ports_replace_only_the_listener_side() {
+    for direction in [Direction::LocalToRemote, Direction::RemoteToLocal] {
+      let direct = direction == Direction::LocalToRemote;
+      let status = ServiceStatus {
+        state: ServiceState::Running,
+        channels: vec![ChannelStatus {
+          listener: Some(crate::config::Endpoint::tcp("127.0.0.1", 4321)),
+          session: None,
+          name: "dynamic".into(),
+          hostname: "server".into(),
+          mode: ChannelMode::Tcp,
+          direction,
+          local: if direct {
+            "127.0.0.1:0"
+          } else {
+            "127.0.0.1:3000"
+          }
+          .into(),
+          remote: if direct { "server:80" } else { "127.0.0.1:0" }.into(),
+          health: ChannelHealth::Connected,
+        }],
+      };
+      let page = render(
+        &status,
+        &PageContext {
+          config_path: "config.toml".into(),
+          ssh_config_path: "hosts".into(),
+        },
+      );
+      assert!(page.contains("<code>127.0.0.1:4321</code>"));
+      assert!(!page.contains("127.0.0.1:0"));
+      assert_eq!(page.contains("requested host"), !direct);
+      assert_eq!(page.contains(r#"href="http://127.0.0.1:4321""#), direct);
+      assert_eq!(page.contains(r#"href="http://127.0.0.1:3000""#), !direct);
+    }
+  }
+
+  #[test]
   fn renders_escaped_channels_and_links_both_directions_to_local() {
     let status = ServiceStatus {
       state: ServiceState::Running,
       channels: vec![
         ChannelStatus {
+          listener: None,
           session: Some(crate::service::SessionDiagnostics {
             active_relays: 2,
             rtt_ms: Some(42),
@@ -425,6 +483,7 @@ mod tests {
           health: ChannelHealth::Connected,
         },
         ChannelStatus {
+          listener: None,
           session: None,
           name: "reverse".into(),
           hostname: "edge-gateway".into(),
@@ -480,6 +539,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          listener: None,
           session: None,
           name: "gateway <prod>".into(),
           hostname: "edge".into(),
@@ -521,6 +581,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          listener: None,
           session: None,
           name: "db".into(),
           hostname: "db".into(),

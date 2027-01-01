@@ -50,6 +50,8 @@ Connected rows also show the shared relay count, RTT, negotiated algorithms
 and previous disconnect reason.
 `--watch` repeats the query at the configured interval.
 
+Use `127.0.0.1:0` on the listening side (local for direct, remote for reverse). After connection, `ssh-channels-hub port NAME` prints the allocated TCP port. Missing, ambiguous, disconnected and Unix listeners return an error. Query again after reconnecting. The SSH server can override the requested bind address.
+
 #### `validate`
 
 The command parses TOML, resolves every SSH alias and auth method, validates
@@ -204,6 +206,8 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 通过 IPC 查询服务状态和每条 channel 的快照，展示方向、endpoint、健康状态、
 重试次数和最近错误。已连接的行还会显示共享会话的活跃连接数、往返延迟、协商算法和上次断线原因。`--watch` 按指定间隔重复查询。
+
+正向转发的 local 或反向转发的 remote 可填 `127.0.0.1:0`。连接后运行 `ssh-channels-hub port NAME` 查询分配的 TCP 端口，重连后请再次查询。名称不存在、重名、未连接或监听 Unix Socket 时返回错误。SSH 服务器可能改写请求的监听地址。
 
 #### `validate`
 

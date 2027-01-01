@@ -53,6 +53,9 @@ IPC socket recorded next to config.toml.")]
     daemon: bool,
   },
 
+  /// Print the current local or remote TCP listener port of a connected channel.
+  Port { name: String },
+
   /// Stop the running service (signals the daemon via IPC).
   Stop,
 

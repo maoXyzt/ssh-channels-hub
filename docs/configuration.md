@@ -122,6 +122,8 @@ mode, TLS is passed through end-to-end without terminating it or rewriting Host,
 SNI, or request paths. The remote client remains responsible for its URL,
 DNS/hostname mapping, and certificate verification.
 
+Use `127.0.0.1:0` on the listening side (local for direct, remote for reverse). After connection, `ssh-channels-hub port NAME` prints the allocated TCP port. Missing, ambiguous, disconnected and Unix listeners return an error. Query again after reconnecting. The SSH server can override the requested bind address.
+
 ##### Forwarding modes
 
 **Built-in proxies.** Use `direction = "remote->local"` and omit `local`. The hub rejects a fixed local address in these modes.
@@ -682,6 +684,8 @@ HTTP / HTTPS URL 未指定端口时分别使用 80 / 443。URL 的 path、query 
 拨号 `local` 域名，不会缓存一个固定目标 IP。默认 `tcp` 模式下，TLS 端到端透传，
 daemon 不终止 TLS，也不改写 Host、SNI 或请求路径；远端客户端仍需自行处理 URL、
 域名映射和证书校验。
+
+正向转发的 local 或反向转发的 remote 可填 `127.0.0.1:0`。连接后运行 `ssh-channels-hub port NAME` 查询分配的 TCP 端口，重连后请再次查询。名称不存在、重名、未连接或监听 Unix Socket 时返回错误。SSH 服务器可能改写请求的监听地址。
 
 ##### 转发模式
 

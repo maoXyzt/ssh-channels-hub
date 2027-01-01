@@ -109,6 +109,8 @@ pub struct ChannelStatus {
   pub mode: crate::config::ChannelMode,
   pub local: String,
   pub remote: String,
+  /// Live listener only. SSH confirms the reverse port but not the server bind policy.
+  pub listener: Option<crate::config::Endpoint>,
   pub health: ChannelHealth,
   pub session: Option<SessionDiagnostics>,
 }
@@ -481,6 +483,27 @@ pub struct ServiceStatus {
 }
 
 impl ServiceStatus {
+  pub fn listener_port(&self, name: &str) -> Result<u16> {
+    let mut rows = self.channels.iter().filter(|row| row.name == name);
+    let row = rows
+      .next()
+      .ok_or_else(|| AppError::Service(format!("Unknown channel {name}")))?;
+    if rows.next().is_some() {
+      return Err(AppError::Service(format!("Ambiguous channel {name}")));
+    }
+    if self.state != ServiceState::Running || !row.health.is_connected() {
+      return Err(AppError::Service(format!(
+        "Channel {name} is not connected"
+      )));
+    }
+    row
+      .listener
+      .as_ref()
+      .filter(|l| l.unix_path().is_none() && l.port != 0)
+      .map(|l| l.port)
+      .ok_or_else(|| AppError::Service(format!("No live TCP listener port for {name}")))
+  }
+
   /// Count of channels currently in `Connected` health.
   pub fn connected_count(&self) -> usize {
     self

@@ -61,6 +61,12 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Start { daemon } => {
       handle_start(config_path, daemon, cli.debug).await?;
     }
+    Commands::Port { name } => {
+      let status = tokio::time::timeout(Duration::from_secs(3), query_status_via_ipc(&config_path))
+        .await
+        .context("Status timeout")??;
+      println!("{}", status.listener_port(&name)?);
+    }
     Commands::Stop => {
       handle_stop(config_path).await?;
     }
@@ -282,6 +288,8 @@ struct ServiceStatusWire {
 struct ChannelStatusWire {
   #[serde(default)]
   session: Option<service::SessionDiagnostics>,
+  #[serde(default)]
+  listener: Option<config::Endpoint>,
   name: String,
   #[serde(default)]
   hostname: String,
@@ -320,6 +328,7 @@ fn channel_status_to_wire(c: &service::ChannelStatus) -> ChannelStatusWire {
   };
   ChannelStatusWire {
     session: c.session.clone(),
+    listener: c.listener.clone(),
     name: c.name.clone(),
     hostname: c.hostname.clone(),
     mode: c.mode,
@@ -354,6 +363,7 @@ fn wire_to_channel_status(w: ChannelStatusWire) -> AnyhowResult<service::Channel
   };
   Ok(service::ChannelStatus {
     session: w.session,
+    listener: w.listener,
     name: w.name,
     hostname: w.hostname,
     direction,
@@ -620,6 +630,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
             .map(ToString::to_string)
             .unwrap_or_else(|| c.mode.label().into()),
           remote: c.remote.to_string(),
+          listener: None,
           session: None,
           health: service::ChannelHealth::Stopped,
         })
@@ -1073,9 +1084,15 @@ async fn check_channel(
     .context("local socket unavailable")?;
     return Ok("connected channel, local socket accepted a connection");
   }
+  // Legacy daemons report only the configured endpoint.
+  let bound = row.listener.as_ref().unwrap_or(local);
   anyhow::ensure!(
-    test_port_connection(&local.host, local.port).await?,
-    "local listener {local} unavailable"
+    bound.unix_path().is_none() && bound.port != 0 && (local.port == 0 || local.port == bound.port),
+    "Invalid or unavailable TCP listener"
+  );
+  anyhow::ensure!(
+    test_port_connection(&bound.host, bound.port).await?,
+    "local listener {bound} unavailable"
   );
   Ok("connected channel, local TCP listener accepted a connection")
 }
@@ -1151,6 +1168,7 @@ mod tests {
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
     ChannelStatus {
+      listener: None,
       session: None,
       name: name.to_string(),
       hostname: "db-server".to_string(),
@@ -1160,6 +1178,23 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn port_requires_a_unique_connected_tcp_listener() {
+    let mut row = ch("db", ChannelHealth::Connected);
+    row.listener = Some(config::Endpoint::tcp("::1", 1234));
+    let mut snapshot = ServiceStatus {
+      state: ServiceState::Running,
+      channels: vec![row.clone()],
+    };
+    assert_eq!(snapshot.listener_port("db").unwrap(), 1234);
+    assert!(snapshot.listener_port("other").is_err());
+    snapshot.channels.push(row);
+    assert!(snapshot.listener_port("db").is_err());
+    snapshot.channels.pop();
+    snapshot.channels[0].health = ChannelHealth::Stopped;
+    assert!(snapshot.listener_port("db").is_err());
   }
 
   #[test]

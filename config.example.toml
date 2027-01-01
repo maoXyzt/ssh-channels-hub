@@ -41,6 +41,9 @@
 # [auth.example-server2]
 # password = "your-password-here"
 
+# Use 127.0.0.1:0 on the listening side for an assigned TCP port.
+# Query it after connection or reconnection with ssh-channels-hub port NAME.
+
 # --- Channel definitions ---
 # `hostname` is the SSH config Host alias.
 # `local` / `remote` accept "host:port" (host defaults to 127.0.0.1) or an
