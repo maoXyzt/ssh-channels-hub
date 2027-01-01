@@ -120,3 +120,19 @@ fn invalid_stop_ack_does_not_remove_files_or_restart() {
     assert!(!port.exists());
   }
 }
+
+#[test]
+fn stop_cleans_metadata_from_interrupted_startup() {
+  let f = Fixture::new("interrupted");
+  let files = [
+    "ssh-channels-hub.pid",
+    "ssh-channels-hub.web.port",
+    "ssh-channels-hub.port",
+  ]
+  .map(|name| f.0.join(name));
+  for path in &files {
+    fs::write(path, "").unwrap();
+  }
+  f.ok(&["stop"]);
+  assert!(files.iter().all(|path| !path.exists()));
+}

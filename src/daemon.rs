@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// before the next instance can take ownership of the runtime files.
 pub struct Instance {
   config: PathBuf,
-  _lock: File,
+  lock: File,
 }
 
 fn try_lock(config: &Path) -> Result<Option<File>> {
@@ -50,23 +50,31 @@ impl Instance {
     }
     Ok(Self {
       config: config.to_owned(),
-      _lock: lock,
+      lock,
     })
   }
 }
 
+fn remove_files(config: &Path, _lock: &File) -> Result<()> {
+  let mut result = Ok(());
+  for path in [
+    web_port_file_path(config),
+    pid_file_path(config),
+    port_file_path(config),
+  ] {
+    if let Err(e) = std::fs::remove_file(&path)
+      && e.kind() != std::io::ErrorKind::NotFound
+    {
+      result = Err(e).with_context(|| format!("Remove runtime file {}", path.display()));
+    }
+  }
+  result
+}
+
 impl Drop for Instance {
   fn drop(&mut self) {
-    for path in [
-      web_port_file_path(&self.config),
-      pid_file_path(&self.config),
-      port_file_path(&self.config),
-    ] {
-      if let Err(e) = std::fs::remove_file(&path)
-        && e.kind() != std::io::ErrorKind::NotFound
-      {
-        tracing::warn!(?path, error=%e, "Failed to remove runtime file");
-      }
+    if let Err(error) = remove_files(&self.config, &self.lock) {
+      tracing::warn!(?error, "Failed to remove runtime files");
     }
   }
 }
@@ -141,41 +149,46 @@ fn read_port(config: &Path) -> Result<Option<u16>> {
 }
 
 pub async fn stop(config: &Path) -> Result<()> {
-  tokio::time::timeout(TIMEOUT, async {
-    let mut acknowledged = false;
-    loop {
-      let lock = try_lock(config)?;
-      match (lock, read_port(config)?) {
-        (Some(_), None) => return Ok(()),
-        (Some(_), Some(_)) if acknowledged => bail!("Service exited without removing the IPC port"),
-        (lock, Some(port)) if !acknowledged => {
-          match tokio::net::TcpStream::connect(("127.0.0.1",port)).await {
-            Ok(stream) => {
-              super::send_stop_via_ipc(stream).await?;
-              // Legacy daemons acknowledge cancellation before releasing
-              // listeners. Do not automatically start a replacement.
-              anyhow::ensure!(lock.is_none(), "Stop acknowledged by an unlocked service. Verify the old process has exited before starting again");
-              acknowledged = true;
-            }
-            Err(e) if e.kind()==std::io::ErrorKind::ConnectionRefused => {
-              // During shutdown the listener may close before file cleanup.
-              if let Some(lock) = lock {
-                if read_port(config)? == Some(port) {
-                  drop(Instance {config:config.to_owned(), _lock:lock});
-                  anyhow::ensure!(!port_file_path(config).try_exists()?, "Could not remove stale IPC port");
-                  return Ok(());
-                }
-                bail!("Service port changed during shutdown");
-              }
-            }
-            Err(e) => return Err(e.into()),
+  tokio::time::timeout(TIMEOUT, stop_and_wait(config))
+    .await
+    .context("Timed out waiting for service shutdown")?
+}
+
+async fn stop_and_wait(config: &Path) -> Result<()> {
+  let mut acknowledged = false;
+  loop {
+    let lock = try_lock(config)?;
+    match (lock, read_port(config)?) {
+      (Some(lock), None) => return remove_files(config, &lock),
+      (Some(_), Some(_)) if acknowledged => bail!("Service exited without removing the IPC port"),
+      (lock, Some(port)) if !acknowledged => {
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+          Ok(stream) => {
+            super::send_stop_via_ipc(stream).await?;
+            // Legacy daemons acknowledge cancellation before releasing
+            // listeners. Do not automatically start a replacement.
+            anyhow::ensure!(
+              lock.is_none(),
+              "Stop acknowledged by an unlocked service. Verify the old process has exited before starting again"
+            );
+            acknowledged = true;
           }
+          Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            // During shutdown the listener may close before file cleanup.
+            if let Some(lock) = lock {
+              if read_port(config)? == Some(port) {
+                return remove_files(config, &lock);
+              }
+              bail!("Service port changed during shutdown");
+            }
+          }
+          Err(e) => return Err(e.into()),
         }
-        _ => {}
       }
-      tokio::time::sleep(Duration::from_millis(50)).await;
+      _ => {}
     }
-  }).await.context("Timed out waiting for service shutdown")?
+    tokio::time::sleep(Duration::from_millis(50)).await;
+  }
 }
 
 #[cfg(test)]
