@@ -63,7 +63,7 @@ pub async fn test_port_connection(host: &str, port: u16) -> Result<bool> {
 }
 
 fn probe_host(host: &str) -> &str {
-  match host.parse::<std::net::IpAddr>() {
+  match host.parse::<std::net::IpAddr>().map(|ip| ip.to_canonical()) {
     Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
     Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
     _ => host,
@@ -84,6 +84,7 @@ mod tests {
   fn probes_wildcard_listeners_on_loopback() {
     assert_eq!(probe_host("0.0.0.0"), "127.0.0.1");
     assert_eq!(probe_host("::"), "::1");
+    assert_eq!(probe_host("::ffff:0.0.0.0"), "127.0.0.1");
     assert_eq!(probe_host("2001:db8::1"), "2001:db8::1");
   }
 

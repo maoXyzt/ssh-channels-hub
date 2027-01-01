@@ -121,8 +121,18 @@ remote="127.0.0.1:5432""#,
     listener.local_addr().unwrap().port().to_string(),
   )
   .unwrap();
-  let collision = f.run(&config, None).await;
-  assert!(String::from_utf8_lossy(&collision.stderr).contains("overlaps"));
+  for host in ["127.0.0.1", "[::ffff:0.0.0.0]"] {
+    let collision = f
+      .run(
+        &config.replace("local=\"127.0.0.1", &format!("local=\"{host}")),
+        None,
+      )
+      .await;
+    assert!(
+      String::from_utf8_lossy(&collision.stderr).contains("overlaps"),
+      "{collision:?}"
+    );
+  }
   let output = f.run(&config, Some(&status)).await;
   assert!(output.status.success(), "{output:?}");
   let text = String::from_utf8_lossy(&output.stdout);

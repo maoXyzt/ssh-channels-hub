@@ -1011,6 +1011,11 @@ async fn check_channel(
   Ok("connected channel, local TCP listener accepted a connection")
 }
 
+fn overlaps_ipc(ip: std::net::IpAddr) -> bool {
+  let ip = ip.to_canonical();
+  ip.is_unspecified() || ip == std::net::Ipv4Addr::LOCALHOST
+}
+
 async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
   ui::header("🧪", "Testing channels");
   ui::kv_dim("Config", config_path.display());
@@ -1021,21 +1026,26 @@ async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
   }
   let port = daemon::read_port(&config_path)?
     .context("Cannot verify channels without live service status")?;
-  // A stale IPC file must not direct a status request to a configured listener.
-  anyhow::ensure!(
-    !config
-      .channels
-      .iter()
-      .filter_map(|c| c.listener())
-      .any(|local| {
-        local.port == port
-          && local.unix_path().is_none()
-          && local.host.parse::<std::net::IpAddr>().map_or(true, |ip| {
-            ip.is_unspecified() || ip.to_canonical() == std::net::Ipv4Addr::LOCALHOST
-          })
-      }),
-    "IPC port overlaps a configured local listener"
-  );
+  // Do not send an IPC command to a configured listener via stale metadata.
+  for local in config.channels.iter().filter_map(|c| c.listener()) {
+    if local.port == port && local.unix_path().is_none() {
+      let mut addresses = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((local.host.as_str(), port)),
+      )
+      .await
+      .context("Listener lookup timed out")??
+      .peekable();
+      anyhow::ensure!(
+        addresses.peek().is_some(),
+        "Could not resolve local listener {local}"
+      );
+      anyhow::ensure!(
+        !addresses.any(|addr| overlaps_ipc(addr.ip())),
+        "IPC port overlaps a configured local listener"
+      );
+    }
+  }
   let mut status = tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
     .await
     .context("Timed out waiting for service status")?
@@ -1080,6 +1090,22 @@ mod tests {
       local: "127.0.0.1:3306".to_string(),
       remote: "db.internal:3306".to_string(),
       health,
+    }
+  }
+
+  #[test]
+  fn ipc_overlap_checks_resolved_addresses() {
+    for ip in [
+      "::ffff:0.0.0.0",
+      "::ffff:127.0.0.1",
+      "0.0.0.0",
+      "::",
+      "127.0.0.1",
+    ] {
+      assert!(overlaps_ipc(ip.parse().unwrap()));
+    }
+    for ip in ["127.0.0.2", "::1", "::ffff:127.0.0.2"] {
+      assert!(!overlaps_ipc(ip.parse().unwrap()));
     }
   }
 
