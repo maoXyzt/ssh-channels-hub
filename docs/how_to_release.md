@@ -118,9 +118,9 @@ Project releases are made from `main`. `cargo-release` 1.1.2 does not enforce
 this by default, so switch branches explicitly:
 
 ```bash
-git checkout main
-git pull
-git merge --ff-only dev   # or merge a pull request into main
+git switch main
+git pull --ff-only --prune
+git status --short --branch
 ```
 
 #### 4.2 Preview the release
@@ -148,7 +148,7 @@ and pushes the branch and tags.
 #### 4.4 Monitor CI
 
 Watch the [build workflow](https://github.com/maoXyzt/ssh-channels-hub/actions).
-After all jobs pass, confirm the GitHub Release archives and checksums, the new
+The publishing jobs run independently once their dependencies pass. Confirm the GitHub Release archives and checksums, the new
 [crates.io version](https://crates.io/crates/ssh-channels-hub), and the new
 [PyPI version](https://pypi.org/project/ssh-channels-hub/).
 
@@ -168,17 +168,15 @@ After all jobs pass, confirm the GitHub Release archives and checksums, the new
 
 #### `publish` reports `crate version is already uploaded`
 
-crates.io versions are immutable. Bump to a new version. Remove the incomplete
-tag if necessary before retrying.
+crates.io versions are immutable. Bump to a new version. Check GitHub and PyPI independently for a partial release.
 
 #### `verify-tag` fails
 
-The tag does not match `Cargo.toml`, usually because it was created manually:
+Check the manifest at the tagged commit and compare it with the tag. Replace the example version with the failing tag. Verify the release and both registries before deciding how to recover. Preserve published tags. If any artifact shipped, follow section 4 with a fresh version.
 
 ```bash
-git tag -d v<wrong>
-git push --delete origin v<wrong>
-cargo release <correct> --execute
+git show v0.2.1:Cargo.toml | grep '^version'
+git show --no-patch v0.2.1
 ```
 
 #### Release notes are empty or omit a commit
@@ -203,15 +201,14 @@ PyPI files are immutable. Bump the version and publish again.
 
 ### 7. Withdrawing a release
 
-crates.io versions cannot be deleted, but they can be yanked:
+Check the exact version first. This example yanks a crates.io version. The commented command reverses the yank.
 
 ```bash
 cargo yank --version 0.2.1
-cargo yank --version 0.2.1 --undo
+# cargo yank --version 0.2.1 --undo
 ```
 
-Yank the PyPI version from its project page. A GitHub Release can be deleted,
-and its tag can be removed with `git push --delete origin v0.2.1`.
+Handle PyPI separately on its project page. Mark the affected GitHub Release with the reason for withdrawal and a replacement version when available.
 
 ## 中文
 
@@ -322,9 +319,9 @@ CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过�
 项目约定从 `main` 发版。`cargo-release` 1.1.2 默认不强制发版分支，因此需手动切换:
 
 ```bash
-git checkout main
-git pull
-git merge --ff-only dev   # 或走 PR 合并到 main
+git switch main
+git pull --ff-only --prune
+git status --short --branch
 ```
 
 #### 4.2 干跑确认
@@ -360,7 +357,7 @@ cargo release patch --execute
 #### 4.4 等 CI 跑完
 
 1. <https://github.com/maoXyzt/ssh-channels-hub/actions> 观察 `build` workflow
-2. 顺序:`preflight` + `verify-tag` → `lint` → `build (×3)` + `wheels (×3)` + `changelog` → `release` + `publish` + `publish-pypi`
+2. `build` 和 `wheels` 在 `lint` 后并行运行。GitHub Release 依赖构建和变更日志，crates.io 依赖构建，PyPI 依赖 wheel。三个发布任务各自执行，请分别确认。
 3. 全绿后:
    - GitHub Releases 出现 `v<new-version>`，挂着 3 份压缩包 + `.sha256`，body 是 git-cliff 渲染的 changelog
    - <https://crates.io/crates/ssh-channels-hub> 出现新版本
@@ -368,7 +365,7 @@ cargo release patch --execute
 
 ### 5. 防呆机制
 
-发错版本的途径基本都被堵住:
+发布前请核对以下检查项。
 
 | 风险 | 防御 |
 |---|---|
@@ -384,16 +381,15 @@ cargo release patch --execute
 
 #### CI `publish` job 报 `crate version is already uploaded`
 
-同一 `version` 在 crates.io 上已存在。crates.io 不允许覆盖，必须 bump 一个新版本号重发。本次的 `v<x.y.z>` tag 也建议 `git tag -d v<x.y.z> && git push --delete origin v<x.y.z>` 删掉，避免 GitHub Release 卡在半成品状态。
+crates.io 上的同版本不能覆盖。先核对 GitHub 和 PyPI 是否已部分发布，再决定新版本号。
 
 #### CI `verify-tag` job 失败
 
-tag 名和 `Cargo.toml` 的 `version` 对不上。一般是手动 `git tag` 而绕过了 `cargo release` 导致。删 tag 重来:
+检查标签所指提交的版本号。将示例版本替换为出错的标签。先核对 GitHub Release、crates.io 和 PyPI 的实际发布状态。保留已发布的标签。若任一产物已发布，按第 4 节使用新版本号。
 
 ```bash
-git tag -d v<wrong>
-git push --delete origin v<wrong>
-cargo release <correct> --execute
+git show v0.2.1:Cargo.toml | grep '^version'
+git show --no-patch v0.2.1
 ```
 
 #### Release notes 空了 / 缺少某个 commit
@@ -418,9 +414,9 @@ crates.io 不允许删除版本，只能 `yank`(标记为不推荐使用，新�
 
 ```bash
 cargo yank --version 0.2.1
-cargo yank --version 0.2.1 --undo   # 反悔
+# cargo yank --version 0.2.1 --undo   # 反悔
 ```
 
 PyPI 版本也不能覆盖；需要撤回时在 PyPI 版本页面执行 yank。
 
-GitHub Release 可以直接在网页删除；git tag 用 `git push --delete origin v0.2.1` 移除。
+在 GitHub Release 标注撤回原因和可替代版本。

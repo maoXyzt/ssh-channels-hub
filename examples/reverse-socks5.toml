@@ -7,7 +7,7 @@
 #   ssh -NT -R 127.0.0.1:1080 my-server
 #
 # Start locally: ssh-channels-hub start -c examples/reverse-socks5.toml
-# Server: curl --proxy socks5h://127.0.0.1:1080 https://example.com
+# Server: curl --noproxy '' --proxy socks5h://127.0.0.1:1080 https://example.com
 
 [[channels]]
 name      = "reverse-socks5"

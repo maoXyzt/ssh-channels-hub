@@ -8,7 +8,7 @@
 #   ssh -NT -R 127.0.0.1:17890:127.0.0.1:7890 my-server
 #
 # Start locally: ssh-channels-hub start -c examples/forward-existing-proxy.toml
-# Server: curl -x http://127.0.0.1:17890 https://example.com
+# Server: curl --noproxy '' -x http://127.0.0.1:17890 https://example.com
 
 [[channels]]
 name      = "existing-proxy"

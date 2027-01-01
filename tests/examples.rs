@@ -1,4 +1,4 @@
-use ssh_channels_hub::config::{AppConfig, ChannelMode, ChannelTypeParams::*};
+use ssh_channels_hub::config::{AppConfig, ChannelMode, ChannelTypeParams::*, Direction};
 
 #[test]
 fn standalone_examples_resolve_with_fixture_hosts() {
@@ -9,6 +9,16 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       continue;
     }
     files.insert(path.file_name().unwrap().to_str().unwrap().to_owned());
+    #[cfg(not(unix))]
+    if path.ends_with("unix-local.toml") {
+      let error = AppConfig::from_file(&path).unwrap_err();
+      assert!(
+        error
+          .to_string()
+          .contains("local Unix sockets require Unix")
+      );
+      continue;
+    }
     let mut config = AppConfig::from_file(&path).unwrap_or_else(|err| panic!("{path:?}: {err}"));
     config.ssh_config = Some("tests/examples_ssh_config".into());
     config.validate_local_listeners().unwrap();
@@ -18,7 +28,17 @@ fn standalone_examples_resolve_with_fixture_hosts() {
     let types = channels
       .iter()
       .map(|channel| match channel.params {
-        Stream { .. } => "stream",
+        Stream {
+          direction,
+          ref local,
+          ref remote,
+        } => match (direction, local.unix_path(), remote.unix_path()) {
+          (Direction::LocalToRemote, None, Some(_)) => "tcp-to-socket",
+          (Direction::RemoteToLocal, None, Some(_)) => "reverse-socket",
+          (Direction::LocalToRemote, Some(_), None) => "socket-to-tcp",
+          (Direction::LocalToRemote, Some(_), Some(_)) => "socket-to-socket",
+          _ => panic!("Unexpected socket endpoints in {path:?}"),
+        },
         DirectTcpIp { .. } => "local",
         ForwardedTcpIp {
           mode: ChannelMode::HttpGateway,
@@ -33,7 +53,8 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       })
       .collect::<Vec<_>>();
     let expected = match path.file_stem().unwrap().to_str().unwrap() {
-      "unix-sockets" => vec!["stream", "stream"],
+      "unix-sockets" => vec!["tcp-to-socket", "reverse-socket"],
+      "unix-local" => vec!["socket-to-tcp", "socket-to-socket"],
       "reverse-http" => vec!["HTTP"],
       "reverse-mixed" => vec!["Mixed (SOCKS5/HTTP)"],
       "reverse-socks5" => vec!["SOCKS5"],
@@ -66,5 +87,64 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       .map(str::to_owned)
       .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(linked, files, "Example links in {index}");
+  }
+}
+
+#[test]
+fn annotated_config_resolves_with_fixture_hosts() {
+  let mut config = AppConfig::from_file("config.example.toml").unwrap();
+  config.ssh_config = Some("tests/examples_ssh_config".into());
+  config.validate_local_listeners().unwrap();
+  let channels = config.build_channels().unwrap();
+  assert_eq!(channels.len(), 2);
+  for channel in channels {
+    assert!(matches!(channel.params,DirectTcpIp{listen_host,..} if listen_host=="127.0.0.1"));
+  }
+}
+
+#[test]
+fn guide_toml_blocks_parse_and_resolve() {
+  for path in [
+    "README.md",
+    "README-zh.md",
+    "docs/HowToUse.md",
+    "docs/configuration.md",
+    "docs/testing.md",
+  ] {
+    let contents = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+    let mut channel_blocks = 0;
+    for (offset, _) in contents.match_indices("```toml\n") {
+      let line = contents[..offset].lines().count() + 1;
+      let (toml, _) = contents[offset + "```toml\n".len()..]
+        .split_once("\n```")
+        .unwrap_or_else(|| panic!("{path}:{line}: unclosed TOML block"));
+      let mut config: AppConfig =
+        toml::from_str(toml).unwrap_or_else(|error| panic!("{path}:{line}: {error}"));
+      if config.channels.is_empty() {
+        continue;
+      }
+      channel_blocks += 1;
+      config.ssh_config = Some("tests/examples_ssh_config".into());
+      config
+        .validate_local_listeners()
+        .unwrap_or_else(|error| panic!("{path}:{line}: {error}"));
+      let resolved = config.build_channels();
+      #[cfg(not(unix))]
+      if config
+        .channels
+        .iter()
+        .any(|ch| ch.local.as_ref().is_some_and(|e| e.unix_path().is_some()))
+      {
+        assert!(
+          resolved
+            .unwrap_err()
+            .to_string()
+            .contains("local Unix sockets require Unix")
+        );
+        continue;
+      }
+      resolved.unwrap_or_else(|error| panic!("{path}:{line}: {error}"));
+    }
+    assert!(channel_blocks > 0, "No channel examples in {path}");
   }
 }

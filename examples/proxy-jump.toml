@@ -6,7 +6,7 @@
 #   ssh -NT -L 127.0.0.1:18080:127.0.0.1:80 private-server
 #
 # Start locally: ssh-channels-hub start -c examples/proxy-jump.toml
-# Local: curl http://127.0.0.1:18080
+# Local: curl --noproxy '*' http://127.0.0.1:18080
 
 [[channels]]
 name      = "private-web"

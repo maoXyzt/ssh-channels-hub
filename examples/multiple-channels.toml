@@ -7,9 +7,9 @@
 #   ssh -NT -L 127.0.0.1:16379:127.0.0.1:6379 other-server
 #
 # Start locally: ssh-channels-hub start -c examples/multiple-channels.toml
-# Local: curl http://127.0.0.1:18080
+# Local: curl --noproxy '*' http://127.0.0.1:18080
 # Local: redis-cli -p 16379 PING
-# Server (my-server): curl http://127.0.0.1:13000
+# Server (my-server): curl --noproxy '*' http://127.0.0.1:13000
 
 [[channels]]
 name      = "web"

@@ -1,7 +1,11 @@
 # SSH Channels Hub configuration
 #
 # Host info (HostName / User / Port / IdentityFile) is read from ~/.ssh/config.
-# This file only defines:
+# Copy to a fresh directory and replace example-server / example-server2 with
+# your own Host aliases. Remove the channels you do not need.
+# Validate before starting: ssh-channels-hub validate config.toml
+# Keep credentials private. Never commit a populated copy.
+# This file defines:
 #   - which channels to bring up
 #   - per-host credentials SSH config can't hold (password / passphrase)
 #   - reconnection policy
@@ -25,6 +29,7 @@
 # strict = false                        # default: false; try subsequent ports when occupied
 
 # --- Per-host credential overrides (optional) ---
+# Choose one method per alias. A password overrides IdentityFile.
 # Only needed when SSH config alone can't authenticate (password-auth host,
 # or IdentityFile with a passphrase). Keyed by SSH config Host alias.
 
@@ -44,19 +49,19 @@
 name      = "db-tunnel"
 hostname  = "example-server"
 direction = "local->remote"           # ssh -L: listen on `local`, forward to `remote`
-local     = "3306"
+local     = "13306"
 remote    = "3306"
 
 [[channels]]
 name      = "web-tunnel"
 hostname  = "example-server2"
 direction = "local->remote"
-local     = "0.0.0.0:8080"
+local     = "127.0.0.1:18080"   # for LAN access see examples/lan-sharing.toml
 remote    = "127.0.0.1:80"
 
 # Fixed forwards also accept unix:/absolute/path on either or both sides.
 # Local Unix listeners require a private directory (0700) and a free path.
-# See examples/unix-sockets.toml for both directions.
+# See examples/unix-sockets.toml and examples/unix-local.toml.
 
 # Expose a local service on the SSH server:
 # [[channels]]
@@ -68,7 +73,7 @@ remote    = "127.0.0.1:80"
 
 # Default TCP: preserves end-to-end TLS; supports HTTPS/WSS, mTLS and HTTP/2.
 # On the SSH server, keep the upstream hostname for TLS verification and Host:
-# curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/v1
+# curl --noproxy '*' --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/v1
 # [[channels]]
 # name      = "https-tcp"
 # hostname  = "example-server"
@@ -89,14 +94,14 @@ remote    = "127.0.0.1:80"
 # mode      = "http-gateway"
 #
 # On the SSH server:
-# curl http://127.0.0.1:5443/v1
+# curl --noproxy '*' http://127.0.0.1:5443/v1
 # WebSocket client URL: ws://127.0.0.1:5443/<actual-websocket-path>
 # Mode selection and limitations: docs/configuration.md (Forwarding modes).
 # Complete setup examples: docs/HowToUse.md (Access a fixed HTTPS/WSS service).
 
 # Omit local for proxy modes: "socks5", "http" (including CONNECT), or "mixed".
 # No proxy authentication. Only use on a trusted server.
-# Test there: curl --proxy socks5h://127.0.0.1:1080 https://example.com
+# Test there: curl --noproxy '' --proxy socks5h://127.0.0.1:1080 https://example.com
 # See examples/ for standalone configurations.
 # [[channels]]
 # name      = "reverse-socks5"

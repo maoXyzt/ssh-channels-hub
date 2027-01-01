@@ -1,8 +1,8 @@
-Host my-server
+Host my-server example-server my-db remote-server prod-db prod-server edge-server db-server web-server server1 backup
     HostName ssh.example.com
     User alice
     IdentityFile ~/.ssh/id_ed25519
-Host other-server
+Host other-server example-server2 server2
     HostName other.example.com
     User alice
     IdentityFile ~/.ssh/id_ed25519
@@ -10,8 +10,11 @@ Host bastion
     HostName bastion.example.com
     User alice
     IdentityFile ~/.ssh/id_ed25519
-Host private-server
+Host private-server inner-db
     HostName web.internal.example
     User alice
     IdentityFile ~/.ssh/id_ed25519
     ProxyJump bastion
+Host redis-server jumpbox
+    HostName password.example.com
+    User alice

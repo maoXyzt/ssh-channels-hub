@@ -56,7 +56,9 @@ connection loop.
 `service.rs` groups channels by SSH route, owns their `SshManager` instances,
 and aggregates `ChannelStatus` snapshots. Target, port, user, authentication,
 and `ProxyJump` chain must match before channels can share a session. Conflicting
-nonzero remote-forward ports are kept in separate sessions.
+nonzero remote-forward ports are kept in separate sessions. Duplicate reverse
+Unix paths for the same target host, port, user and jump chain are rejected
+before any group starts, even when target credentials differ.
 
 #### SSH transport
 
@@ -82,15 +84,12 @@ Load config.toml
 
 #### Forwarding
 
-- `local->remote`: a local TCP or Unix listener accepts connections and opens one
-  `direct-tcpip` SSH channel per connection.
-- `remote->local`: the client registers `tcpip-forward`; each
-  `forwarded-tcpip` callback connects to the configured local endpoint.
+| Direction | Local operation | Remote TCP | Remote Unix socket |
+|---|---|---|---|
+| `local->remote` | Accept TCP or Unix connections | `direct-tcpip` | `direct-streamlocal@openssh.com` |
+| `remote->local` | Dial the fixed target or handle a proxy request | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-For remote Unix paths, SSH uses `direct-streamlocal@openssh.com` or
-`streamlocal-forward@openssh.com` and `forwarded-streamlocal@openssh.com`.
-Reverse dispatch uses separate keys for TCP ports and exact socket paths.
-A denied Unix registration disables that route, including after reconnect.
+Reverse dispatch keys are TCP ports or exact socket paths. A denied Unix registration disables that route even after reconnect. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
 
 Both directions copy data asynchronously in both directions in the default TCP
 mode. A reverse forward in `http-gateway` mode instead passes the SSH stream to
@@ -102,7 +101,7 @@ WebSocket bytes bidirectionally after a successful upgrade.
 Each terminal session probes SSH RTT after setup and 30 seconds after the previous probe completes. A five-second timeout clears the sample without triggering recovery. Only one ping can be outstanding. Relay guards count live forwards only. The key exchange callback records algorithm names and ignores the secret.
 
 - Each SSH route group runs in its own Tokio task.
-- Compatible channels share one SSH session; accepted TCP connections use child
+- Compatible channels share one SSH session; accepted TCP and Unix connections use child
   tasks. Disconnect notifications replace session polling. Each session admits
   up to 1024 concurrent relays across both directions. Direct opens run in
   parallel. After 15 seconds the local socket closes, but an unanswered open
@@ -207,7 +206,7 @@ Web 状态、日志和关闭流程。
 
 `service.rs` 按 SSH 路由分组 channels，持有对应的 `SshManager`，并汇总
 `ChannelStatus` 快照。只有目标、端口、用户、认证和 `ProxyJump` 链相同的
-channels 才能共享 session；使用相同非零远端端口的远程转发会拆到不同 session。
+channels 才能共享 session；使用相同非零远端端口的远程转发会拆到不同 session。目标主机、端口、用户和跳板链一致时，重复监听同一远端 Unix 路径会在启动各组前被拒绝，即使目标认证凭证不同。
 
 #### SSH 传输
 
@@ -232,14 +231,12 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 
 #### 转发
 
-- `local->remote`：本地 TCP 或 Unix 监听器 接受连接，每个连接打开一个
-  `direct-tcpip` SSH channel。
-- `remote->local`：客户端注册 `tcpip-forward`，每个 `forwarded-tcpip` 回调连接
-  配置的本地 endpoint。
+| 方向 | 本机操作 | 远端 TCP | 远端 Unix Socket |
+|---|---|---|---|
+| `local->remote` | 接受 TCP 或 Unix 连接 | `direct-tcpip` | `direct-streamlocal@openssh.com` |
+| `remote->local` | 连接固定目标或处理代理请求 | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-远端 Unix 路径使用 OpenSSH 的 `direct-streamlocal` 或 `streamlocal-forward`
-和 `forwarded-streamlocal`。反向路由区分 TCP 端口和完整套接字路径。
-即使在重连时，Unix 监听请求遭拒也只会停用受影响的通道。
+反向路由按 TCP 端口或精确套接字路径分流。Unix 监听注册遭拒时只停用该通道，重连时也一样。此前成功的 TCP 监听再次注册被拒时可能触发会话恢复。只有固定转发支持 Unix 端点。
 
 默认 TCP 模式下，两种方向都以异步方式双向复制数据。`http-gateway` 模式的
 反向转发会把 SSH stream 交给 `http_gateway.rs`，由其向固定 HTTPS 上游代理
@@ -250,7 +247,7 @@ HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 目标 SSH 会话就绪后探测一次往返延迟，每次响应后间隔 30 秒再次探测，同时最多保留一个请求。等待 5 秒仍无响应时清空样本，不触发重连。计数只包含正在转发的连接。密钥交换回调只记录算法名称，忽略共享密钥。
 
 - 每个 SSH 路由组在独立 Tokio 任务中运行。
-- 兼容 channels 共享一个 SSH session；接受的 TCP 连接使用子任务。
+- 兼容 channels 共享一个 SSH session；接受的 TCP 或 Unix 连接使用子任务。
   通过断线通知触发恢复。每个 session 的双向转发合计最多 1024 条并发连接。
   正向通道并行建立，等待 15 秒后关闭本地连接，未获响应的请求再保留名额最多 45 秒，以关闭迟到的通道。若仍无法完成请求，则恢复该路由。
 - 全局 permit 串行执行 SSH 握手，避免重连风暴。

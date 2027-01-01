@@ -1,6 +1,6 @@
 # 配置示例
 
-[English](README.md) · [配置参考](../docs/configuration.md) · [故障排查](../docs/troubleshooting.md)
+[English](README.md) · [配置参考](../docs/configuration.md#中文) · [故障排查](../docs/troubleshooting.md#中文)
 
 **本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令，有等效 OpenSSH 命令时也会列出。
 
@@ -9,7 +9,8 @@
 | 需求 | 配置文件 | 在哪里验证 |
 |---|---|---|
 | 本机连接远端 PostgreSQL | [local-forward.toml](local-forward.toml) | 本机 |
-| 正向和反向转发 Unix Socket | [unix-sockets.toml](unix-sockets.toml) | 本机和远端 |
+| 远端 Unix Socket 正向和反向转发 | [unix-sockets.toml](unix-sockets.toml) | 本机和远端 |
+| 本机 Unix Socket 连接远端 TCP 或 Unix Socket | [unix-local.toml](unix-local.toml) | 本机（Unix） |
 | 远端访问本机开发站点 | [remote-forward.toml](remote-forward.toml) | 远端 |
 | 远端通过本机网络访问多个目标，无需额外代理 | [reverse-socks5.toml](reverse-socks5.toml) · [reverse-http.toml](reverse-http.toml) · [reverse-mixed.toml](reverse-mixed.toml) | 远端 |
 | 远端复用本机已有的 HTTP 代理 | [forward-existing-proxy.toml](forward-existing-proxy.toml) | 远端 |
@@ -56,10 +57,18 @@ ssh-channels-hub start -c my-tunnel.toml
 **远端终端。** 在 `my-server` 上执行以下命令。看到 `Tunnel OK` 或已有站点的内容，说明请求已到达本机。
 
 ```sh
-curl http://127.0.0.1:18080/
+curl --noproxy '*' http://127.0.0.1:18080/
 ```
 
 **验证后停止。** 在终端 B 按 Ctrl+C，再停止终端 A 的临时站点。试用其他示例时，换掉复制命令中的文件名，按下文选择验证位置和命令。
+
+**后台运行。** 先停止前台实例。如果需要同时运行多份配置，请将它们分开放在不同目录。同一目录下的实例会共用运行文件。用同一份配置管理后台进程。
+
+```sh
+ssh-channels-hub start -D -c my-tunnel.toml
+ssh-channels-hub status -c my-tunnel.toml
+ssh-channels-hub stop -c my-tunnel.toml
+```
 
 ## 3. 基础端口转发
 
@@ -74,6 +83,19 @@ curl http://127.0.0.1:18080/
 `my-server:18080 → SSH → 127.0.0.1:3000`
 
 第 2 节使用的 `remote-forward.toml` 只暴露一个站点。若开发服务器监听其他端口，修改 `local`。远端访问的端口由 `remote` 决定。
+
+### Unix Socket
+
+先复制一份示例，保留需要的通道。将 `my-server`、用户名、绝对路径和端口替换为实际值。目标服务必须已经运行。监听路径必须空闲。创建本机监听目录时，在本机执行 `mkdir -m 700 "$HOME/private"`（假设目录尚不存在）。在 TOML 中写展开后的路径。
+
+| 入口 → 目标 | 在哪里验证 | 命令 |
+|---|---|---|
+| 本机 TCP → 远端 PostgreSQL 套接字 | 本机 | `psql -h 127.0.0.1 -p 15432 -U postgres -c 'SELECT 1'` |
+| 远端套接字 → 本机 Web 服务 | 远端 | `curl --noproxy '*' --unix-socket /home/alice/private/web.sock http://localhost/` |
+| 本机套接字 → 远端 TCP | 本机 | `curl --noproxy '*' --unix-socket /home/alice/private/site.sock http://localhost/` |
+| 本机套接字 → 远端套接字 | 本机 | `curl --noproxy '*' --unix-socket /home/alice/private/app.sock http://localhost/` |
+
+前两行对应 `unix-sockets.toml`，后两行对应 `unix-local.toml`。反向监听目录要在远端准备。详见[双向操作教程](../docs/HowToUse.md#36-unix-socket-转发)。
 
 ## 4. 让远端使用本机网络
 
@@ -90,8 +112,8 @@ ssh-channels-hub start -c examples/reverse-http.toml
 在远端分别测试 HTTP 和 HTTPS。两条命令的代理地址都使用 `http://`。访问 HTTPS 时，客户端通过 CONNECT 建立隧道并验证目标证书，Hub 不解密 TLS 流量。
 
 ```sh
-curl -x http://127.0.0.1:8080 http://example.com
-curl -x http://127.0.0.1:8080 https://example.com
+curl --noproxy '' -x http://127.0.0.1:8080 http://example.com
+curl --noproxy '' -x http://127.0.0.1:8080 https://example.com
 ```
 
 若同一端口还要支持 SOCKS5，在本机改用 `ssh-channels-hub start -c examples/reverse-mixed.toml`。该示例监听 7890。在远端用子 shell 临时设置代理，退出后原有环境不变。
@@ -103,7 +125,7 @@ curl -x http://127.0.0.1:8080 https://example.com
   export ALL_PROXY=socks5h://127.0.0.1:7890
   export NO_PROXY=localhost,127.0.0.1,::1
   curl https://example.com
-  curl -x "$ALL_PROXY" https://example.com
+  curl --noproxy '' -x "$ALL_PROXY" https://example.com
 )
 ```
 
@@ -122,7 +144,7 @@ npm --https-proxy=http://127.0.0.1:8080 view react version
 `reverse-socks5.toml` 使用 `mode = "socks5"`，无需另装代理。仅支持无认证的 TCP CONNECT。在远端执行以下命令。`socks5h` 将域名交给本机解析，`socks5` 让 curl 在远端解析。
 
 ```sh
-curl --proxy socks5h://127.0.0.1:1080 https://example.com
+curl --noproxy '' --proxy socks5h://127.0.0.1:1080 https://example.com
 git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lang/rust.git HEAD
 ```
 
@@ -139,7 +161,7 @@ git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lan
 
 `my-server:17890 → SSH → 127.0.0.1:7890 → example.com:443`
 
-若希望沿用本机代理的分流规则，选择 `forward-existing-proxy.toml`。先将 `local` 改为代理实际的 HTTP 或混合端口。在远端执行 `curl -x http://127.0.0.1:17890 https://example.com`。
+若希望沿用本机代理的分流规则，选择 `forward-existing-proxy.toml`。先将 `local` 改为代理实际的 HTTP 或混合端口。在远端执行 `curl --noproxy '' -x http://127.0.0.1:17890 https://example.com`。
 
 ## 5. 访问固定 HTTPS 服务
 
@@ -152,14 +174,14 @@ git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lan
 使用 `https-passthrough.toml` 时，远端客户端验证证书。适合需要 mTLS、HTTP/2 或端到端 TLS 的场景。在远端用 `--connect-to` 改变连接地址，保留原域名供 TLS SNI 和 HTTP Host 使用。
 
 ```sh
-curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
+curl --noproxy '*' --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
 ```
 
 ### HTTP Gateway
 
 `my-server:5443 (HTTP/WS) → SSH → SSH Channels Hub → api.internal.example:443 (HTTPS/WSS)`
 
-`http-gateway.toml` 显式启用 `mode = "http-gateway"`。本机验证上游证书并处理 Host 和 SNI。远端应用到回环端口这一段是明文，必须使用可信服务器和 `GatewayPorts no` 或 `clientspecified`。在远端执行 `curl http://127.0.0.1:5443/health`。
+`http-gateway.toml` 显式启用 `mode = "http-gateway"`。本机验证上游证书并处理 Host 和 SNI。远端应用到回环端口这一段是明文，必须使用可信服务器和 `GatewayPorts no` 或 `clientspecified`。在远端执行 `curl --noproxy '*' http://127.0.0.1:5443/health`。
 
 ## 6. 跳板机与局域网
 
@@ -167,7 +189,7 @@ curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.
 
 `127.0.0.1:18080 → bastion → private-server:80`
 
-使用 `proxy-jump.toml` 时，在本机 `~/.ssh/config` 配置两个别名。跳板机需要无口令私钥，提前核对两台主机的密钥。启动后在本机运行 `curl http://127.0.0.1:18080`。
+使用 `proxy-jump.toml` 时，在本机 `~/.ssh/config` 配置两个别名。跳板机需要无口令私钥，提前核对两台主机的密钥。启动后在本机运行 `curl --noproxy '*' http://127.0.0.1:18080`。
 
 ```sshconfig
 Host bastion
@@ -196,15 +218,15 @@ Host private-server
 
 | 流量方向 | 验证位置 | 命令 |
 |---|---|---|
-| `18080 → my-server:80` | 本机 | `curl http://127.0.0.1:18080` |
-| `my-server:13000 → 3000` | 远端 `my-server` | `curl http://127.0.0.1:13000` |
+| `18080 → my-server:80` | 本机 | `curl --noproxy '*' http://127.0.0.1:18080` |
+| `my-server:13000 → 3000` | 远端 `my-server` | `curl --noproxy '*' http://127.0.0.1:13000` |
 | `16379 → other-server:6379` | 本机 | `redis-cli -p 16379 PING` |
 
 ### 自动重连
 
 `127.0.0.1:18080 → SSH → my-server:80`
 
-`reconnection.toml` 设置初始延迟 2 秒、退避上限 20 秒。达到五次重试或下一次等待会使累计等待超过 55 秒时，进入外层恢复循环。将它复制为 `my-tunnel.toml` 并启动后，在另一个本机终端运行 `ssh-channels-hub status -c my-tunnel.toml --watch`。网络恢复后，再用 `curl http://127.0.0.1:18080` 验证。
+`reconnection.toml` 设置初始延迟 2 秒、基础退避上限 20 秒（另加抖动）。达到五次重试或下一次等待会使累计等待超过 55 秒时，进入外层恢复循环。将它复制为 `my-tunnel.toml` 并启动后，在另一个本机终端运行 `ssh-channels-hub status -c my-tunnel.toml --watch`。网络恢复后，再用 `curl --noproxy '*' http://127.0.0.1:18080` 验证。
 
 组合示例时，将各个 `[[channels]]` 段放入同一文件，保持名称唯一并避免监听冲突。全局 `[reconnection]` 和 `[web]` 各保留一份，放在所有通道前面，适用于整个进程。
 
@@ -212,4 +234,4 @@ Host private-server
 
 - 远端端口只供可信用户使用。确认 sshd 允许远程转发，并检查实际监听地址，尤其是共享服务器上的无认证代理。
 - `validate` 通过只表示配置能解析。启动后用 `ssh-channels-hub status -c my-tunnel.toml` 查看连接状态。若端口已被占用，修改监听端口及对应的验证命令。
-- `test` 只探测本机监听端口。反向转发需要登录远端执行示例中的验证命令。若隧道已连接但请求失败，先在负责连接目标的机器上检查 DNS 和目标服务。
+- `test` 只探测本机监听器。反向转发需要登录远端执行示例中的验证命令。若隧道已连接但请求失败，先在负责连接目标的机器上检查 DNS 和目标服务。

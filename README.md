@@ -54,7 +54,7 @@ For development, clone and build the source:
 ```bash
 git clone https://github.com/maoXyzt/ssh-channels-hub.git
 cd ssh-channels-hub
-cargo build --release           # binary at target/release/ssh-channels-hub (or .exe on Windows)
+cargo build --release --locked           # binary at target/release/ssh-channels-hub (or .exe on Windows)
 ```
 
 **2. Have the host in** `~/.ssh/config`
@@ -65,6 +65,8 @@ Host my-db
   User myuser
   IdentityFile ~/.ssh/id_rsa
 ```
+
+Before starting, run `ssh my-db`. Compare the fingerprint with a trusted source before accepting the key. The hub rejects unknown or changed host keys.
 
 **3. Write** `config.toml` in the current directory:
 
@@ -77,20 +79,18 @@ local     = "3306"              # listen on 127.0.0.1:3306
 remote    = "3306"              # server connects to 127.0.0.1:3306
 ```
 
-**4. Run**
+**4. Validate and start**
+
+These commands assume an installed CLI. For uvx, prefix each command with `uvx`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
 
 ```bash
-uvx ssh-channels-hub start      # no installation
-# or, after pip or Cargo installation:
-ssh-channels-hub start          # Ctrl+C to stop
-# or, after cargo build:
-./target/release/ssh-channels-hub start       # Linux/macOS
-.\target\release\ssh-channels-hub.exe start  # Windows PowerShell
+ssh-channels-hub validate config.toml
+ssh-channels-hub start -c config.toml
 ```
 
-Now `mysql -h 127.0.0.1 -P 3306` goes through the tunnel.
+Leave the foreground process running. In another local terminal, run `ssh-channels-hub status -c config.toml` and connect with `mysql -h 127.0.0.1 -P 3306`. Press Ctrl+C to stop. If MySQL already occupies port 3306 locally, change just `local` and the client’s `-P` to 13306.
 
-> **Tip:** `ssh-channels-hub generate -o config.toml` scaffolds one commented-out `[[channels]]` block per alias in your SSH config — uncomment and fill in ports. Or `cp config.example.toml config.toml` for an annotated template.
+> To generate templates from SSH aliases, run `ssh-channels-hub generate -o draft.toml`. Choose a new filename because generation overwrites the output. See the [annotated configuration](./config.example.toml).
 
 ## Choose an example
 
@@ -99,7 +99,7 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 | Goal | Examples |
 |---|---|
 | Reach a fixed port on the other machine | [Remote database](examples/local-forward.toml) · [Local website](examples/remote-forward.toml) |
-| Forward Unix sockets | [Both directions](examples/unix-sockets.toml) |
+| Forward Unix sockets | [Both directions](examples/unix-sockets.toml) · [Local and socket-to-socket listeners](examples/unix-local.toml) |
 | Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
 | Reach one HTTPS service from the server | [Client handles TLS](examples/https-passthrough.toml) · [Gateway handles TLS](examples/http-gateway.toml) |
 | Connect via a bastion or share access | [ProxyJump](examples/proxy-jump.toml) · [LAN sharing](examples/lan-sharing.toml) |
@@ -177,7 +177,7 @@ or [configuration semantics and limits](docs/configuration.md#forwarding-modes).
 
 The Web status page is enabled by default, and its loopback URL is printed at startup. It shows channel endpoints, health, retries, latest errors, and host-key remediation commands. HTTP Gateway channels include a mode badge, the remote HTTP listener, and the local HTTPS upstream; **Open upstream** opens the upstream using HTTPS. Health describes the SSH channel, not upstream HTTP availability.
 
-**Open local** opens the channel's local endpoint. Set `[web].enabled = false` to disable the page; see the [configuration reference](docs/configuration.md) for other options.
+**Open local** builds an HTTP link for a local TCP address. Unix sockets and dynamic proxies have no browser link. Set `[web].enabled = false` to disable the page; see the [configuration reference](docs/configuration.md) for other options.
 
 ### Credentials
 
@@ -185,9 +185,9 @@ The Web status page is enabled by default, and its loopback URL is printed at st
 
 ```toml
 [auth.my-db]
-password   = "..."          # for password-auth hosts (no IdentityFile in SSH config)
-# or
-passphrase = "..."          # for encrypted IdentityFile
+# Uncomment one line. Restrict access to this plaintext file and keep it out of Git.
+# password = "SSH login password"
+# passphrase = "target private key passphrase"
 ```
 
 `password` overrides any `IdentityFile`. Hosts that authenticate cleanly via SSH config alone don't need an `[auth.*]` block at all.
@@ -212,20 +212,20 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 ## Commands
 
 
-| Command                   | What it does                                                                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `start`                   | Run in the foreground (Ctrl+C to stop).                                                                                                                                              |
-| `start -D` / `--daemon`   | Spawn a detached background process.                                                                                                                                                 |
-| `stop`                    | Tell the running process to exit gracefully (via IPC).                                                                                                                               |
-| `restart`                 | Stop the running service, then restart it as a daemon.                                                                                                                               |
-| `status`                  | Show service state, per-channel health (Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
-| `test`                    | Probe each configured `local->remote` listener to confirm the tunnel is alive. `remote->local` channels are skipped — verify those server-side.                                      |
-| `validate`                | Resolve every channel against `~/.ssh/config` and report any problems.                                                                                                               |
-| `generate -o config.toml` | Scaffold a `config.toml` from existing SSH config aliases.                                                                                                                           |
-| `hosts`                   | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output.                                                                     |
+| Command | What it does |
+|---|---|
+| `start` | Run in the foreground (Ctrl+C to stop). |
+| `start -D` / `--daemon` | Spawn a detached background process. |
+| `stop` | Tell the running process to exit gracefully (via IPC). |
+| `restart` | Stop the running service, then restart it as a daemon. |
+| `status` | Show service state, per-channel health (Connecting / Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
+| `test` | Probe local listeners. Reverse channels are skipped. Use an application client for [end-to-end testing](docs/testing.md). |
+| `validate` | Resolve every channel against `~/.ssh/config` and report any problems. |
+| `generate -o draft.toml` | Write commented templates from SSH aliases. This replaces the output file. |
+| `hosts` | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output. |
 
 
-All commands accept `--config /path/to/config.toml` to point at a non-default file, and `--debug` for verbose logging.
+Use the same `-c FILE` for start, status and stop. Configs in one directory share PID and IPC port files. Put concurrent instances in separate directories. For `hosts` and `generate`, select the SSH configuration with `--ssh-config FILE`.
 
 ## Further reading
 

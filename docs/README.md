@@ -9,7 +9,8 @@ For an overview and quick start, see the [README](../README.md) or
 
 ### User documentation
 
-- [Usage guide](./HowToUse.md): installation, configuration, and common tasks
+- [First tunnel and example catalog](../examples/README.md) — run a local site and reach it from a server
+- [Usage guide](./HowToUse.md) — TCP and Unix sockets, reverse proxies, jump hosts and monitoring
 - [Configuration reference](./configuration.md): fields, examples, and errors
 - [Troubleshooting](./troubleshooting.md): connection, authentication, host-key,
   and port problems
@@ -41,20 +42,21 @@ See also [config.example.toml](../config.example.toml) and
 
 ### 用户文档
 
-- [使用教程](./HowToUse.md)：安装、配置和常用操作
-- [配置参考](./configuration.md)：完整字段、示例和配置错误
-- [故障排查](./troubleshooting.md)：连接、认证、主机密钥和端口问题
-- [连接测试](./testing.md)：验证配置的 channel
+- [第一条隧道与示例目录](../examples/README-zh.md) — 从远端访问本机临时网站
+- [使用教程](./HowToUse.md#中文) — TCP 与 Unix Socket、反向代理、跳板机和监控
+- [配置参考](./configuration.md#中文)：完整字段、示例和配置错误
+- [故障排查](./troubleshooting.md#中文)：连接、认证、主机密钥和端口问题
+- [连接测试](./testing.md#中文)：验证配置的 channel
 
 ### 设计文档
 
-- [架构设计](./architecture.md)：整体架构和并发模型
-- [模块设计](./modules.md)：模块职责和依赖关系
-- [工作流程](./workflow.md)：启动、连接、重连和关闭流程
+- [架构设计](./architecture.md#中文)：整体架构和并发模型
+- [模块设计](./modules.md#中文)：模块职责和依赖关系
+- [工作流程](./workflow.md#中文)：启动、连接、重连和关闭流程
 
 ### 维护文档
 
-- [发版手册](./how_to_release.md)：版本发布和撤回流程
+- [发版手册](./how_to_release.md#中文)：版本发布和撤回流程
 - [开发规范](../AGENTS.md)：代码约定和贡献要求
 
 推荐阅读顺序：

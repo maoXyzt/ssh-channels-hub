@@ -93,13 +93,14 @@ unparseable ports, and hosts that need a password but have no
   #[command(long_about = "\
 Reads ~/.ssh/config and writes a config.toml with one commented-out
 `[[channels]]` template per Host alias, plus stub [auth.<alias>]
-blocks for hosts that have no IdentityFile.")]
+blocks for hosts that have no IdentityFile. Choose a new output path to avoid
+overwriting an existing configuration.")]
   Generate {
     /// SSH config to read (default: ~/.ssh/config).
     #[arg(short, long, value_name = "FILE")]
     ssh_config: Option<PathBuf>,
 
-    /// Output path for the scaffolded TOML (default: ./config.toml).
+    /// Output path (default: ./config.toml). Overwrites any existing file.
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
   },
@@ -120,12 +121,11 @@ will need a password in config.toml.")]
     format: HostOutputFormat,
   },
 
-  /// Probe each local→remote channel by connecting to its local port.
+  /// Probe local TCP or Unix listeners, skipping reverse forwards.
   #[command(long_about = "\
-For every `local->remote` channel, try a TCP connect to the local
-listen address and verify the tunnel is alive. `remote->local`
-channels are skipped — those can only be verified from the SSH
-server side.")]
+Probe each local->remote listener. TCP probes can send a single X byte.
+Unix socket probes only connect. A successful probe does not confirm that
+the destination application works. Test remote->local routes from the SSH server.")]
   Test {
     /// config.toml to test against (overrides -c).
     #[arg(short, long, value_name = "FILE")]

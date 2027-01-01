@@ -15,7 +15,13 @@ src/
 |- ssh_config.rs  OpenSSH config parsing and default paths
 |- host_check.rs  SSH alias support analysis
 |- http_gateway.rs HTTP/1.1 to fixed-HTTPS gateway proxy
-|- port_check.rs  listener and tunnel probes
+|- proxy.rs       HTTP proxy and mixed protocol dispatch
+|- socks5.rs      SOCKS5 negotiation and CONNECT
+|- ssh/local.rs   TCP/Unix listeners, destinations and owned socket cleanup
+|- ssh/metrics.rs SSH session diagnostics
+|- ssh/retry.rs   retry cycles, jitter and delay budgets
+|- ssh/jump_stream.rs stream adapter for jump channels
+|- port_check.rs  TCP bind checks and probes
 |- service.rs     service lifecycle and route grouping
 |- ssh.rs         SSH sessions, forwarding, verification, reconnection
 |- web.rs         loopback Web status page
@@ -69,8 +75,7 @@ unsupported, and warning states without starting a connection.
 
 #### `port_check.rs`
 
-Checks whether listener addresses are available and probes configured tunnel
-endpoints for the `test` command.
+Checks TCP bind availability and probes local TCP listeners. The `test` command handles local Unix connections in `main.rs`.
 
 #### `service.rs`
 
@@ -82,12 +87,16 @@ jump chain, and remote-forward routing are compatible.
 #### `ssh.rs`
 
 Connects through jump chains, verifies all host keys, authenticates targets,
-opens direct and forwarded TCP/IP channels, maps failures to retry decisions,
+handles direct and forwarded TCP/IP and streamlocal channels, maps failures to retry decisions,
 tracks per-channel health, and reconnects route groups with backoff and jitter.
 
 `SshManager` is the main boundary. `ClientHandler` handles the target SSH session
 and remote-forward callbacks; `JumpClientHandler` handles verified jump-host
 sessions.
+
+#### `ssh/local.rs`, `proxy.rs` and `socks5.rs`
+
+Fixed forwards use TCP or Unix streams. `SocketFiles` tracks local listener files created by the session. Binding and cleanup of socket files run on blocking threads. Reconnect and graceful stop wait for cleanup. Reverse dynamic proxies negotiate HTTP, SOCKS5 or mixed traffic and dial client-selected destinations locally.
 
 #### `http_gateway.rs`
 
@@ -121,6 +130,8 @@ main
 |- host_check --> ssh_config
 |- port_check
 |- service --> ssh --> config
+|             |-----> local, metrics, retry, jump_stream
+|             |-----> proxy, socks5
 |             `-----> http_gateway
 |- web --> service
 |- ui --> service
@@ -165,7 +176,13 @@ src/
 |- ssh_config.rs  OpenSSH config 解析和默认路径
 |- host_check.rs  SSH alias 支持状态分析
 |- http_gateway.rs HTTP/1.1 到固定 HTTPS gateway 的代理
-|- port_check.rs  监听地址和隧道探测
+|- proxy.rs       HTTP 代理和混合协议分流
+|- socks5.rs      SOCKS5 协商和 CONNECT
+|- ssh/local.rs   TCP 与 Unix 监听、目标连接和套接字清理
+|- ssh/metrics.rs SSH 会话诊断
+|- ssh/retry.rs   重试周期、抖动和等待预算
+|- ssh/jump_stream.rs 跳板通道的流适配器
+|- port_check.rs  TCP 绑定检查和探测
 |- service.rs     服务生命周期和路由分组
 |- ssh.rs         SSH session、转发、校验和重连
 |- web.rs         loopback Web 状态页
@@ -216,7 +233,7 @@ src/
 
 #### `port_check.rs`
 
-检查监听地址是否可用，并为 `test` 命令探测已配置的隧道 endpoint。
+检查 TCP 监听地址是否可用，探测本地 TCP 监听器。`test` 对 Unix Socket 的连接探测由 `main.rs` 处理。
 
 #### `service.rs`
 
@@ -226,12 +243,16 @@ src/
 
 #### `ssh.rs`
 
-连接跳板链、校验所有主机密钥、认证目标、打开 direct/forwarded TCP/IP channel、
+连接跳板链、校验所有主机密钥、认证目标、处理 TCP/IP 和 streamlocal 的正向与反向通道、
 将错误映射为重试决策、记录每条 channel 的健康状态，并使用 backoff 和 jitter
 重连路由组。
 
 `SshManager` 是主要边界。`ClientHandler` 处理目标 SSH session 和远程转发回调，
 `JumpClientHandler` 处理已校验的跳板 session。
+
+#### `ssh/local.rs`、`proxy.rs` 和 `socks5.rs`
+
+固定转发使用 TCP 或 Unix 流。`SocketFiles` 跟踪本机会话创建的监听文件。绑定和清理在阻塞线程执行，重连和正常停止会等待清理完成。反向动态代理按配置选择 HTTP、SOCKS5 或混合协议，由本机根据客户端请求连接目标。
 
 #### `http_gateway.rs`
 
@@ -263,6 +284,8 @@ main
 |- host_check --> ssh_config
 |- port_check
 |- service --> ssh --> config
+|             |-----> local, metrics, retry, jump_stream
+|             |-----> proxy, socks5
 |             `-----> http_gateway
 |- web --> service
 |- ui --> service

@@ -53,7 +53,7 @@ cargo install ssh-channels-hub --locked # 从源码编译并安装
 ```bash
 git clone https://github.com/maoXyzt/ssh-channels-hub.git
 cd ssh-channels-hub
-cargo build --release           # 二进制位于 target/release/ssh-channels-hub（Windows 为 .exe）
+cargo build --release --locked           # 二进制位于 target/release/ssh-channels-hub（Windows 为 .exe）
 ```
 
 **2. 确保 `~/.ssh/config` 里有目标 host**
@@ -64,6 +64,8 @@ Host my-db
   User myuser
   IdentityFile ~/.ssh/id_rsa
 ```
+
+首次连接前，运行 `ssh my-db`，通过可信渠道核对主机指纹后再接受密钥。Hub 会拒绝未知或发生变化的主机密钥。
 
 **3. 在当前目录写 `config.toml`**
 
@@ -76,21 +78,18 @@ local     = "3306"              # 本机监听 127.0.0.1:3306
 remote    = "3306"              # 服务器连接其本网络里的 127.0.0.1:3306
 ```
 
-**4. 启动**
+**4. 验证配置并启动**
+
+下列命令使用已安装的 CLI。使用 uvx 时，在每条命令前加 `uvx`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
 
 ```bash
-uvx ssh-channels-hub start      # 无需安装
-# 或在 pip/Cargo 安装后：
-ssh-channels-hub start          # Ctrl+C 退出
-# 或在 cargo build 后：
-./target/release/ssh-channels-hub start       # Linux/macOS
-.\target\release\ssh-channels-hub.exe start  # Windows PowerShell
+ssh-channels-hub validate config.toml
+ssh-channels-hub start -c config.toml
 ```
 
-之后 `mysql -h 127.0.0.1 -P 3306` 就走 SSH 隧道了。
+保持前台运行，在本机另一终端执行 `ssh-channels-hub status -c config.toml`，再用 `mysql -h 127.0.0.1 -P 3306` 验证数据库连接。按 Ctrl+C 停止。如果本机已有 MySQL 占用 3306，只把 `local` 和客户端的 `-P` 改为 13306。
 
-> **提示**：`ssh-channels-hub generate -o config.toml` 会扫描 SSH config，为每个 alias 输出一个**注释掉的** `[[channels]]` 模板，取消注释后填写端口即可。
-> 也可以直接运行 `cp config.example.toml config.toml`，从带注释的示例文件开始配置。
+> 从 SSH 别名生成模板可用 `ssh-channels-hub generate -o draft.toml`。输出文件会被覆盖，请使用新文件名。也可参考 [带注释的配置](./config.example.toml)。
 
 ## 按场景选择配置
 
@@ -99,7 +98,7 @@ ssh-channels-hub start          # Ctrl+C 退出
 | 我想做什么 | 配置示例 |
 |---|---|
 | 在一端访问另一端的固定端口 | [本机访问数据库](examples/local-forward.toml) · [远端访问本机网站](examples/remote-forward.toml) |
-| 转发 Unix Socket | [正向和反向示例](examples/unix-sockets.toml) |
+| 转发 Unix Socket | [正向和反向示例](examples/unix-sockets.toml) · [本机监听与双端套接字](examples/unix-local.toml) |
 | 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
 | 让远端访问固定的 HTTPS 服务 | [客户端处理 TLS](examples/https-passthrough.toml) · [本机网关处理 TLS](examples/http-gateway.toml) |
 | 经跳板机连接或与其他设备共享 | [ProxyJump](examples/proxy-jump.toml) · [局域网共享](examples/lan-sharing.toml) |
@@ -176,8 +175,8 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 远端 HTTP 监听地址和本地 HTTPS 上游，**Open upstream** 使用 HTTPS 打开上游。
 页面中的健康状态表示 SSH 通道状态，不代表上游 HTTP 服务的可用性。
 
-**Open local** 会打开 channel 的本地端点。设置 `[web].enabled = false` 可关闭
-状态页；其他选项见[配置参考](docs/configuration.md)。
+**Open local** 会为本机 TCP 地址生成 HTTP 链接。Unix Socket 和动态代理没有浏览器链接。设置 `[web].enabled = false` 可关闭
+状态页；其他选项见[配置参考](docs/configuration.md#中文)。
 
 ### 凭证
 
@@ -186,9 +185,9 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 
 ```toml
 [auth.my-db]
-password   = "..."          # 密码登录 host（SSH config 里没有 IdentityFile）
-# 或
-passphrase = "..."          # IdentityFile 被 passphrase 保护
+# 只取消注释需要的一行。凭证以明文保存，请限制文件访问权限并避免提交到版本库。
+# password = "SSH 登录密码"
+# passphrase = "目标主机私钥口令"
 ```
 
 `password` 的优先级高于 `IdentityFile`。配置后将使用密码认证；仅靠 SSH config 即可完成认证的 host 不需要 `[auth.*]` 块。
@@ -219,21 +218,21 @@ passphrase = "..."          # IdentityFile 被 passphrase 保护
 | `start -D` / `--daemon` | 在后台以 daemon 模式运行，与终端分离。 |
 | `stop` | 通过 IPC 通知运行中的进程优雅退出。 |
 | `restart` | 停止当前服务，再以 daemon 模式重新启动。 |
-| `status` | 显示服务状态、每条 channel 的实时健康状态（Connected / Reconnecting / Failed / Stopped）、PID 和端点信息。添加 `--watch / -w` 可持续刷新，刷新间隔由 `--interval / -n` 控制（单位为秒，默认为 2）。 |
-| `test` | 测试每个 `local->remote` 的本地监听端口，确认隧道是否连通。`remote->local` channel 会被跳过，需要在服务器端实际连接以验证。 |
+| `status` | 显示服务状态、每条 channel 的实时健康状态（Connecting / Connected / Reconnecting / Failed / Stopped）、PID 和端点信息。添加 `--watch / -w` 可持续刷新，刷新间隔由 `--interval / -n` 控制（单位为秒，默认为 2）。 |
+| `test` | 探测本地监听器，跳过反向通道。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
 | `validate` | 根据 `~/.ssh/config` 解析每个 channel，并列出问题。 |
-| `generate -o config.toml` | 根据 SSH config alias 生成 `config.toml` 脚手架。 |
+| `generate -o draft.toml` | 根据 SSH 别名生成注释模板，覆盖指定文件。 |
 | `hosts` | 扫描 SSH config alias，显示本工具是否支持每个 host。脚本使用时可添加 `--format json`。 |
 
-所有命令都接受 `--config /path/to/config.toml` 以指定非默认配置文件，也可以使用 `--debug` 打开详细日志。
+管理自定义配置时，启动、查看和停止都使用同一个 `-c FILE`。同一目录下的配置共用 PID 和 IPC 端口文件，并行运行多个实例时请分目录存放。`hosts` 和 `generate` 用 `--ssh-config FILE` 指定 SSH 配置。
 
 ## 延伸阅读
 
-- [故障排查](docs/troubleshooting.md)——常见连接、主机密钥和端口问题。
-- [配置参考](docs/configuration.md)——每个字段和边界情况。
-- [使用教程](docs/HowToUse.md)——按任务组织的实际场景。
-- [连接测试](docs/testing.md)——验证配置的 channel。
-- [架构](docs/architecture.md)——channel、session 与重连之间如何协作。
+- [故障排查](docs/troubleshooting.md#中文)——常见连接、主机密钥和端口问题。
+- [配置参考](docs/configuration.md#中文)——每个字段和边界情况。
+- [使用教程](docs/HowToUse.md#中文)——按任务组织的实际场景。
+- [连接测试](docs/testing.md#中文)——验证配置的 channel。
+- [架构](docs/architecture.md#中文)——channel、session 与重连之间如何协作。
 
 ## 许可证
 

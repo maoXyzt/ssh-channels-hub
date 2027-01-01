@@ -887,7 +887,7 @@ impl AppConfig {
       out.push_str("# --- Channel templates ---\n");
       out.push_str("# direction: \"local->remote\" (ssh -L) or \"remote->local\" (ssh -R).\n");
       out.push_str(
-        "# local / remote: \"host:port\" (host defaults to 127.0.0.1) or HTTP/HTTPS URL.\n\n",
+        "# local / remote: \"host:port\" (host defaults to 127.0.0.1) or HTTP/HTTPS URL.\n# Fixed forwards also accept unix:/absolute/path on either side.\n\n",
       );
       out.push_str(
         "# For remote->local, omit local for unauthenticated proxy modes: socks5, http, mixed.\n",

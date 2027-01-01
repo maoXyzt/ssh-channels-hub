@@ -1,0 +1,24 @@
+# Unix only. Replace my-server and /home/alice/private on this machine.
+# Use an existing directory owned by the hub user with permissions 0700.
+# Replace /run/app/http.sock with a server-side HTTP socket reachable by SSH.
+# Keep only the channels for which you have a service.
+#
+# Start locally: ssh-channels-hub start -c examples/unix-local.toml
+# Local: curl --noproxy '*' --unix-socket /home/alice/private/site.sock http://localhost/
+# Local: curl --noproxy '*' --unix-socket /home/alice/private/app.sock http://localhost/
+# OpenSSH equivalent:
+#   ssh -NT -L /home/alice/private/site.sock:127.0.0.1:80 -L /home/alice/private/app.sock:/run/app/http.sock my-server
+
+[[channels]]
+name = "local-socket-to-web"
+hostname = "my-server"
+direction = "local->remote"
+local = "unix:/home/alice/private/site.sock"
+remote = "127.0.0.1:80"
+
+[[channels]]
+name = "socket-to-socket"
+hostname = "my-server"
+direction = "local->remote"
+local = "unix:/home/alice/private/app.sock"
+remote = "unix:/run/app/http.sock"
