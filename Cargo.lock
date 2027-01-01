@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "ssh-channels-hub"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "anyhow",
  "backon",
