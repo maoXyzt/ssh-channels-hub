@@ -743,6 +743,17 @@ async fn handle_validate(config_path: Option<PathBuf>, strict: bool) -> AnyhowRe
   for warning in &warnings {
     ui::warn(warning);
   }
+  let mut invalid = 0;
+  for channel in &config.channels {
+    if let Err(error) = channel.validate() {
+      ui::fail(error.to_string());
+      invalid += 1;
+    }
+  }
+  anyhow::ensure!(
+    invalid == 0,
+    "Invalid configuration: {invalid} invalid channel(s)"
+  );
   let web_port = match config.checked_web_port() {
     Ok(port) => port,
     Err(error) => {

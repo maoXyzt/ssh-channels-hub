@@ -623,7 +623,11 @@ impl ConnectionConfig {
 impl AppConfig {
   /// Load configuration from a TOML file
   pub fn from_file(path: impl AsRef<std::path::Path>) -> Result<Self> {
-    Self::load(path.as_ref(), |_| {})
+    let config = Self::load(path.as_ref(), |_| {})?;
+    for channel in &config.channels {
+      channel.validate()?;
+    }
+    Ok(config)
   }
 
   fn load(path: &Path, mut ignored: impl FnMut(serde_ignored::Path<'_>)) -> Result<Self> {
@@ -631,14 +635,11 @@ impl AppConfig {
       .map_err(|e| AppError::Config(format!("Failed to read config file: {e}")))?;
     let parse_error = |e| AppError::Config(format!("Failed to parse config: {e}"));
     let de = toml::Deserializer::parse(&content).map_err(parse_error)?;
-    let config: AppConfig = serde_ignored::deserialize(de, &mut ignored).map_err(parse_error)?;
-    for channel in &config.channels {
-      channel.validate()?;
-    }
-    Ok(config)
+    serde_ignored::deserialize(de, &mut ignored).map_err(parse_error)
   }
 
-  /// Report schema drift without changing how existing services start.
+  /// Parse and collect warnings before checking individual channel semantics.
+  /// Callers must validate the channels before using the configuration.
   pub fn load_for_validation(path: &Path) -> Result<(Self, Vec<String>)> {
     let mut warnings = Vec::new();
     let config = Self::load(path, |key| {

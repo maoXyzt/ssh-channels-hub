@@ -15,6 +15,8 @@ fn setup() -> TempDir {
 fn run(dir: &TempDir, args: &[&str]) -> Output {
   Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
     .current_dir(dir.path())
+    .env("HOME", dir.path())
+    .env("USERPROFILE", dir.path())
     .args(args)
     .output()
     .unwrap()
@@ -120,4 +122,94 @@ fn generate_requires_explicit_overwrite_and_protects_input() {
     assert!(!run(&dir, &args).status.success());
     assert!(link.is_symlink());
   }
+}
+
+#[test]
+fn channel_errors_do_not_hide_warnings_or_each_other() {
+  let dir = setup();
+  fs::write(
+    dir.path().join("config.toml"),
+    r#"
+[web]
+enabld=false
+[[channels]]
+name="first"
+hostname="demo"
+direction="local->remote"
+remote="80"
+[[channels]]
+name="second"
+hostname="demo"
+direction="local->remote"
+remote="80"
+"#,
+  )
+  .unwrap();
+  let result = run(&dir, &["validate"]);
+  assert!(!result.status.success());
+  let text = String::from_utf8_lossy(&result.stdout);
+  for key in ["web.enabld", "first", "second"] {
+    assert!(text.contains(key), "{text}");
+  }
+}
+
+#[test]
+fn conflicting_reverse_paths_fail_even_without_strict() {
+  let dir = setup();
+  let channel = r#"
+[[channels]]
+name="db"
+hostname="demo"
+direction="remote->local"
+local="5432"
+remote="unix:/tmp/remote.sock"
+"#;
+  fs::write(
+    dir.path().join("config.toml"),
+    format!(
+      "ssh_config='hosts'\n{channel}{}",
+      channel.replace("db", "db2")
+    ),
+  )
+  .unwrap();
+  for args in [&["validate"][..], &["validate", "--strict"][..]] {
+    let result = run(&dir, args);
+    assert!(!result.status.success());
+    assert!(
+      String::from_utf8_lossy(&result.stderr).contains("remote Unix listener conflict"),
+      "{result:?}"
+    );
+  }
+}
+
+#[test]
+fn strict_includes_jump_preflight_warnings() {
+  let dir = setup();
+  fs::write(dir.path().join("jump_key"), "fixture").unwrap();
+  fs::write(dir.path().join("hosts"),"Host demo\n HostName localhost\n User me\n ProxyJump hop\n IdentityFile test_key\nHost hop\n HostName sch-jump-test.invalid\n User me\n IdentityFile jump_key\n").unwrap();
+  fs::write(
+    dir.path().join("config.toml"),
+    r#"
+ssh_config='hosts'
+[[channels]]
+name="db"
+hostname="demo"
+direction="local->remote"
+local="5001"
+remote="5432"
+"#,
+  )
+  .unwrap();
+  let regular = run(&dir, &["validate"]);
+  assert!(regular.status.success(), "{regular:?}");
+  assert!(
+    String::from_utf8_lossy(&regular.stdout).contains("known_hosts"),
+    "{regular:?}"
+  );
+  let strict = run(&dir, &["validate", "--strict"]);
+  assert!(!strict.status.success());
+  assert!(
+    String::from_utf8_lossy(&strict.stderr).contains("Strict validation"),
+    "{strict:?}"
+  );
 }
