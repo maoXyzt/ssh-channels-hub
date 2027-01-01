@@ -5,13 +5,14 @@ use russh::server::{self, Auth, Handle, Session};
 use std::{fs, sync::Arc, time::Duration};
 use tokio::{
   io::{AsyncReadExt, AsyncWriteExt},
-  net::{TcpListener, UnixListener, UnixStream},
+  net::{TcpListener, TcpStream, UnixListener, UnixStream},
   process::Command,
   sync::oneshot,
   time::timeout,
 };
 
 struct Server {
+  reconnect: bool,
   ready: Option<oneshot::Sender<Handle>>,
 }
 
@@ -21,6 +22,22 @@ impl server::Handler for Server {
   async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
     assert_eq!((user, password), ("test", "fixture"));
     Ok(Auth::Accept)
+  }
+
+  async fn channel_open_direct_tcpip(
+    &mut self,
+    channel: russh::Channel<server::Msg>,
+    host: &str,
+    port: u32,
+    _: &str,
+    _: u32,
+    reply: server::ChannelOpenHandle,
+    _: &mut Session,
+  ) -> Result<(), Self::Error> {
+    assert_eq!((host, port), ("127.0.0.1", 80));
+    reply.accept().await;
+    channel.data(&b"tcp!"[..]).await?;
+    Ok(())
   }
 
   async fn channel_open_direct_streamlocal(
@@ -58,7 +75,7 @@ impl server::Handler for Server {
     session: &mut Session,
   ) -> Result<bool, Self::Error> {
     if path == "/run/denied.sock" {
-      return Ok(false);
+      return Ok(!self.reconnect);
     }
     if path == "/run/web.sock" {
       return Ok(true);
@@ -81,9 +98,20 @@ async fn unix_forwards_share_session_and_recover() {
   let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let port = ssh.local_addr().unwrap().port();
   let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
-  let home = std::path::Path::new("/tmp").join(format!("sch-unix-{}-{port}", std::process::id()));
+  let name = format!("sch-{}-{port}", std::process::id());
+  let mut home = std::env::temp_dir().join(&name);
+  // Long TMPDIR values can exceed sockaddr_un.sun_path on macOS.
+  if home.join("target.sock").as_os_str().len() >= 104 {
+    home = std::path::Path::new("/tmp").join(name);
+  }
   fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
   let listener = home.join("local.sock");
+  let direct_port = TcpListener::bind("127.0.0.1:0")
+    .await
+    .unwrap()
+    .local_addr()
+    .unwrap()
+    .port();
   let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let web_port = web.local_addr().unwrap().port();
   let target = UnixListener::bind(home.join("target.sock")).unwrap();
@@ -141,6 +169,18 @@ direction = "local->remote"
 local = "unix:{0}/occupied"
 remote = "80"
 [[channels]]
+name = "direct-from-tcp"
+hostname = "fixture"
+direction = "local->remote"
+local = "{direct_port}"
+remote = "unix:/run/service.sock"
+[[channels]]
+name = "direct-to-tcp"
+hostname = "fixture"
+direction = "local->remote"
+local = "unix:{0}/mixed.sock"
+remote = "80"
+[[channels]]
 name = "direct"
 hostname = "fixture"
 direction = "local->remote"
@@ -166,9 +206,16 @@ remote = "unix:/run/service.sock"
     for round in 0..2 {
       let (socket, _) = ssh.accept().await.unwrap();
       let (tx, rx) = oneshot::channel();
-      let _session = server::run_stream(config.clone(), socket, Server { ready: Some(tx) })
-        .await
-        .unwrap();
+      let _session = server::run_stream(
+        config.clone(),
+        socket,
+        Server {
+          ready: Some(tx),
+          reconnect: round != 0,
+        },
+      )
+      .await
+      .unwrap();
       let handle = rx.await.unwrap();
       let mut remote = handle
         .channel_open_forwarded_streamlocal("/run/reverse.sock")
@@ -222,6 +269,16 @@ remote = "unix:/run/service.sock"
       direct.write_all(b"ping").await.unwrap();
       direct.read_exact(&mut buf).await.unwrap();
       assert_eq!(&buf, b"pong");
+      let mut from_tcp = TcpStream::connect(("127.0.0.1", direct_port))
+        .await
+        .unwrap();
+      from_tcp.write_all(b"ping").await.unwrap();
+      from_tcp.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"pong");
+      let mixed_path = home.join("mixed.sock");
+      let mut to_tcp = UnixStream::connect(&mixed_path).await.unwrap();
+      to_tcp.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"tcp!");
       if round == 0 {
         handle
           .disconnect(
@@ -233,6 +290,8 @@ remote = "unix:/run/service.sock"
           .unwrap();
         assert_eq!(local.read(&mut buf).await.unwrap(), 0);
       } else {
+        fs::remove_file(&mixed_path).unwrap();
+        fs::write(&mixed_path, "replacement").unwrap();
         assert!(
           Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
             .env("HOME", &home)
@@ -245,6 +304,7 @@ remote = "unix:/run/service.sock"
         );
         assert!(child.wait().await.unwrap().success());
         assert!(!listener.exists());
+        assert_eq!(fs::read_to_string(mixed_path).unwrap(), "replacement");
       }
     }
   })

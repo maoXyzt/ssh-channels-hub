@@ -163,11 +163,27 @@ fn can_share_session(group: &[ChannelConfig], candidate: &ChannelConfig) -> bool
     })
 }
 
-fn group_channels(channels: Vec<ChannelConfig>) -> Vec<Vec<ChannelConfig>> {
+fn group_channels(channels: Vec<ChannelConfig>) -> Result<Vec<Vec<ChannelConfig>>> {
   let mut groups: Vec<Vec<ChannelConfig>> = Vec::new();
 
   // ponytail: O(n²) startup grouping; use a hash key if channel counts become large.
   for channel in channels {
+    // A server that unlinks existing sockets on bind could silently steal
+    // traffic from another session, even when authentication differs.
+    if let Some(RemoteBind::Unix(path)) = remote_bind(&channel)
+      && let Some(other) = groups.iter().flatten().find(|other| {
+        other.host == channel.host
+          && other.port == channel.port
+          && other.username == channel.username
+          && other.proxy_jumps == channel.proxy_jumps
+          && remote_bind(other) == Some(RemoteBind::Unix(path))
+      })
+    {
+      return Err(AppError::Config(format!(
+        "remote Unix listener conflict on {path}: channels '{}' and '{}'",
+        other.name, channel.name
+      )));
+    }
     match groups
       .iter_mut()
       .find(|group| can_share_session(group, &channel))
@@ -177,7 +193,7 @@ fn group_channels(channels: Vec<ChannelConfig>) -> Vec<Vec<ChannelConfig>> {
     }
   }
 
-  groups
+  Ok(groups)
 }
 
 impl ServiceManager {
@@ -257,7 +273,14 @@ impl ServiceManager {
 
     info!("Found {} channel(s) to start", channels.len());
 
-    for channel_group in group_channels(channels) {
+    let groups = match group_channels(channels) {
+      Ok(groups) => groups,
+      Err(error) => {
+        *self.state.lock().await = ServiceState::Error(error.to_string());
+        return Err(error);
+      }
+    };
+    for channel_group in groups {
       let mut manager = SshManager::new(channel_group.clone(), self.config.reconnection.clone());
 
       match manager.start().await {
@@ -269,11 +292,7 @@ impl ServiceManager {
                 local,
                 remote,
               } => {
-                let arrow = if *direction == Direction::LocalToRemote {
-                  "→"
-                } else {
-                  "←"
-                };
+                let arrow = ui::direction_arrow(*direction);
                 ui::success(format!(
                   "{}  {local} {arrow} {remote}  via {}@{}",
                   channel_config.name, channel_config.username, channel_config.host
@@ -517,6 +536,21 @@ mod tests {
   }
 
   #[test]
+  fn duplicate_remote_sockets_cannot_replace_each_other() {
+    let mut route = channel("first", "server", "/key-a", 8080);
+    route.params = ChannelTypeParams::Stream {
+      direction: Direction::RemoteToLocal,
+      remote: serde_json::from_str(r#""unix:/run/web.sock""#).unwrap(),
+      local: crate::config::Endpoint::tcp("localhost", 8080),
+    };
+    let mut other = route.clone();
+    other.name = "second".into();
+    assert!(group_channels(vec![route.clone(), other.clone()]).is_err());
+    other.host = "another".into();
+    assert_eq!(group_channels(vec![route, other]).unwrap().len(), 2);
+  }
+
+  #[test]
   fn groups_only_channels_with_the_same_ssh_route() {
     let mut duplicate_remote_port = channel("duplicate-remote", "server", "/key-a", 28080);
     duplicate_remote_port.params = ChannelTypeParams::ForwardedTcpIp {
@@ -541,7 +575,8 @@ mod tests {
       duplicate_remote_port,
       channel("other-auth", "server", "/key-b", 25432),
       channel("other-host", "backup", "/key-a", 35432),
-    ]);
+    ])
+    .unwrap();
 
     assert_eq!(groups.len(), 4);
     assert_eq!(groups[0].len(), 3);

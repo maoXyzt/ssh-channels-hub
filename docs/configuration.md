@@ -101,12 +101,12 @@ Fixed forwards (default `tcp`) accept `unix:/absolute/path` on either side.
 Use a literal path without empty, `.` or `..` components. TCP and Unix sockets
 can be mixed in [both directions](../examples/unix-sockets.toml).
 Local Unix sockets require Unix. For a local listener, create a trusted
-private directory (mode `0700`) first. The daemon binds a free path, sets mode
+private directory (mode `0700`) owned by the daemon user first. The daemon binds a free path, sets mode
 `0600` and checks the device and inode before unlinking on shutdown or reconnect.
 After a crash, check for a stale socket before restarting. The CLI test only
 checks whether a local socket accepts connections.
 Remote sockets require SSH streamlocal support. Check server forwarding policy
-and permissions. The client never removes remote files. If a remote listener
+and permissions. Duplicate listener paths on the same SSH route are rejected. The client never removes remote files. If a remote listener
 path remains occupied, check the owner and active listeners before clearing it.
 
 HTTP and HTTPS URLs default to ports 80 and 443 respectively. The path, query,
@@ -656,10 +656,10 @@ strict = false
 
 固定转发（默认 `tcp`）的任一端都可写成 `unix:/绝对路径`，路径中不能有空段、`.` 或 `..`。
 [两个方向](../examples/unix-sockets.toml)都可混用 TCP 和 Unix Socket。本机 Unix Socket 需要 Unix 系统。
-本地监听前请创建可信的私有目录（权限 `0700`）。程序只绑定空闲路径，设置权限为 `0600`，
+本地监听前请创建归运行用户所有的可信私有目录（权限 `0700`）。程序只绑定空闲路径，设置权限为 `0600`，
 停止或重连时核对设备号和 inode 再清理。异常退出后请检查是否有残留文件。
 CLI 的 test 命令只检查本机套接字能否接受连接。
-远端需要 SSH 服务器支持并允许 streamlocal 转发。客户端不会删除远端文件。
+远端需要 SSH 服务器支持并允许 streamlocal 转发。同一 SSH 路由不能重复监听相同路径。客户端不会删除远端文件。
 远端监听路径被占用时，请先检查文件所有者及实际监听情况，再决定是否清理。
 
 HTTP / HTTPS URL 未指定端口时分别使用 80 / 443。URL 的 path、query 和 fragment

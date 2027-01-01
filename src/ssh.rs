@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 #[cfg(test)]
 use tokio::net::TcpListener;
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -497,9 +497,8 @@ pub struct SshManager {
   metrics: watch::Sender<Metrics>,
   configs: Vec<ChannelConfig>,
   reconnection_config: ReconnectionConfig,
-  shutdown_tx: Option<mpsc::Sender<()>>,
   worker: Option<tokio::task::JoinHandle<()>>,
-  cancellation_token: Option<CancellationToken>,
+  shutdown: Option<tokio_util::sync::DropGuard>,
   /// Live channel health, shared with the spawned connection-group loop. Uses
   /// `std::sync::Mutex` because we only hold the lock for state writes
   /// and release the lock before any `.await`.
@@ -517,9 +516,8 @@ impl SshManager {
       configs,
       reconnection_config,
       metrics: watch::Sender::new(Metrics::default()),
-      shutdown_tx: None,
       worker: None,
-      cancellation_token: None,
+      shutdown: None,
       health,
     }
   }
@@ -550,10 +548,11 @@ impl SshManager {
       .configs
       .first()
       .ok_or_else(|| AppError::Config("SSH manager requires at least one channel".into()))?;
-    let (shutdown_tx, mut shutdown_rx) = mpsc::channel::<()>(1);
+    if self.worker.is_some() {
+      return Err(AppError::Service("SSH manager already started".into()));
+    }
     let cancel = CancellationToken::new();
-    self.cancellation_token = Some(cancel.clone());
-    self.shutdown_tx = Some(shutdown_tx);
+    self.shutdown = Some(cancel.clone().drop_guard());
 
     let metrics = self.metrics.clone();
     let configs = self.configs.clone();
@@ -569,6 +568,7 @@ impl SshManager {
         .clamp(Duration::from_secs(1), EXHAUSTED_RETRY_MAX_DELAY);
       let mut exhausted_backoff = exhausted_retry_backoff(initial_delay);
       let mut mark_stopped = false;
+      let sockets = local::SocketFiles::default();
       let has_ever_connected = configs
         .iter()
         .map(|_| AtomicBool::new(false))
@@ -576,11 +576,6 @@ impl SshManager {
 
       loop {
         let (attempt, result) = tokio::select! {
-            _ = shutdown_rx.recv() => {
-                info!(route = %route_name, "Shutting down SSH manager");
-                mark_stopped = true;
-                break;
-            }
             _ = cancel.cancelled() => {
                 mark_stopped = true;
                 break;
@@ -592,6 +587,7 @@ impl SshManager {
               health.clone(),
               &has_ever_connected,
               &metrics,
+              &sockets,
             ) => result,
         };
 
@@ -620,10 +616,6 @@ impl SshManager {
               },
             );
             tokio::select! {
-              _ = shutdown_rx.recv() => {
-                mark_stopped = true;
-                break;
-              }
               _ = cancel.cancelled() => {
                 mark_stopped = true;
                 break;
@@ -668,10 +660,6 @@ impl SshManager {
         );
 
         tokio::select! {
-          _ = shutdown_rx.recv() => {
-            mark_stopped = true;
-            break;
-          }
           _ = cancel.cancelled() => {
             mark_stopped = true;
             break;
@@ -681,6 +669,7 @@ impl SshManager {
         set_all_health(&health, ChannelHealth::Connecting { attempt: 1 });
       }
 
+      sockets.cleanup().await;
       if mark_stopped {
         set_all_health(&health, ChannelHealth::Stopped);
       }
@@ -691,14 +680,11 @@ impl SshManager {
 
   /// Stop the SSH manager
   pub async fn stop(&mut self) -> Result<()> {
-    if let Some(tx) = self.shutdown_tx.take() {
-      let _ = tx.send(()).await;
-    }
-    if let Some(token) = self.cancellation_token.take() {
-      token.cancel();
-    }
+    drop(self.shutdown.take());
     if let Some(worker) = self.worker.take() {
-      let _ = worker.await;
+      worker
+        .await
+        .map_err(|error| AppError::Service(format!("SSH worker failed: {error}")))?;
     }
     set_all_health(&self.health, ChannelHealth::Stopped);
     Ok(())
@@ -712,6 +698,7 @@ impl SshManager {
     health: Vec<Arc<StdMutex<ChannelHealth>>>,
     has_ever_connected: &[AtomicBool],
     metrics: &watch::Sender<Metrics>,
+    sockets: &local::SocketFiles,
   ) -> (u32, Result<()>) {
     let route = configs
       .first()
@@ -722,13 +709,19 @@ impl SshManager {
         set_all_health(&health, ChannelHealth::Connecting { attempt });
         let current = metrics.borrow().next_session();
         metrics.send_replace(current.clone());
-        Self::establish_connection(
+        let session = Self::establish_connection(
           configs,
           cancel.clone(),
           health.clone(),
           has_ever_connected,
           current,
-        )
+          sockets,
+        );
+        async move {
+          let result = session.await;
+          sockets.cleanup().await;
+          result
+        }
       },
       |attempt, error, delay| {
         warn!(host = %route.host, port = route.port, attempt, backoff_ms = delay.as_millis() as u64,
@@ -752,6 +745,7 @@ impl SshManager {
     health: Vec<Arc<StdMutex<ChannelHealth>>>,
     has_ever_connected: &[AtomicBool],
     metrics: Metrics,
+    sockets: &local::SocketFiles,
   ) -> Result<()> {
     let route = configs
       .first()
@@ -840,16 +834,15 @@ impl SshManager {
 
     drop(route_tx);
     let session = Arc::new(session);
-    let mut socket_files = Vec::new();
     let mut channel_tasks = JoinSet::new();
     for (index, (config, channel_health)) in configs.iter().zip(&health).enumerate() {
       if let Some((listen, dest)) = direct_endpoints(&config.params) {
-        match local::Listener::bind(&listen)
+        match sockets
+          .bind(&listen)
           .await
           .map_err(|error| AppError::SshChannel(format!("Failed to bind {listen}: {error}")))
         {
-          Ok((listener, file)) => {
-            socket_files.extend(file);
+          Ok(listener) => {
             info!(channel=%config.name,%listen,"Local listener started");
             set_health(channel_health, ChannelHealth::Connected);
             let metrics = metrics.clone();
