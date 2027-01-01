@@ -60,8 +60,7 @@ preflight checks without starting listeners.
 
 - `generate` writes commented templates and replaces its output file.
 - `hosts` reports which aliases are supported and why.
-- `test` probes active `local->remote` listeners; `remote->local` channels are
-  skipped and must be tested server-side.
+- `test` requires a live IPC snapshot. Each configured channel must match a connected row. Local listeners are probed without payload. Reverse channels report registration only.
 
 ### 3. SSH route startup
 
@@ -215,7 +214,7 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 - `generate` 根据 SSH 别名生成注释模板，覆盖指定的输出文件。
 - `hosts` 报告 alias 是否受支持及原因。
-- `test` 探测运行中的 `local->remote` 本地监听；`remote->local` 需在服务器端验证。
+- `test` 通过 IPC 核对每条配置是否对应已连接通道。本地监听只连接、不写入数据，反向通道只检查注册状态。
 
 ### 3. SSH 路由启动
 

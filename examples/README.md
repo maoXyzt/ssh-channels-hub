@@ -236,4 +236,4 @@ To combine examples, copy their `[[channels]]` blocks into one file. Keep names 
 
 - Limit remote ports to trusted users. Check that sshd allows remote forwarding and verify the actual bind address, especially for unauthenticated proxies on shared servers.
 - `validate` checks configuration. After startup, check channel state with `ssh-channels-hub status -c my-tunnel.toml`. If the listener port is busy, change it in both the configuration and the check command.
-- `test` probes local listeners only. For reverse forwarding, run the example check on the server. If SSH is connected but requests fail, check DNS and the service from the machine that dials the destination.
+- `test` checks live status, local listeners and reverse registrations. For reverse forwarding, run the example check on the server. If SSH is connected but requests fail, check DNS and the service from the machine that dials the destination.

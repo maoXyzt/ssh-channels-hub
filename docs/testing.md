@@ -21,17 +21,17 @@ cargo run -- test
 cargo run -- --config config.toml test
 ```
 
-Read the counts before interpreting success. A reverse-only configuration can pass with zero probes. The command reads the file on disk, so use the running instance’s configuration and restart after edits.
+Use the same config as the running service. The command exits nonzero for an empty configuration, unavailable IPC, a missing or ambiguous match, a channel outside Connected, or a failed local probe. Matching uses name, SSH alias, direction, mode and endpoints. Restart after edits. A status snapshot cannot establish that the destination application is reachable.
 
 | Check | What it establishes |
 |---|---|
 | `validate` | Configuration and SSH alias resolution. No SSH login or application request. |
 | `status` | The running process reports listener setup and SSH health. Without IPC, configured channels appear stopped. |
-| `test` on local TCP | Connects, then tries a second connection and writes one `X` byte. A reset or broken pipe can expose failure. No application response is checked. |
-| `test` on a local Unix socket | Only attempts to connect to the socket. |
-| `remote->local` | Skipped. Run the application on the SSH server. |
+| `test` on local TCP | Checks live status and connects once without writing data. |
+| `test` on a local Unix socket | Checks live status and connects without writing data. |
+| `remote->local` | Checks the reported remote registration. Send a request from the SSH server to test traffic. |
 
-Use a protocol client directly if sending an arbitrary byte is inappropriate.
+Opening a local connection can still cause the service to open a connection to its target.
 
 ### Manual verification
 
@@ -132,17 +132,17 @@ cargo run -- test
 cargo run -- --config config.toml test
 ```
 
-先看计数再判断是否成功。配置只有反向通道时，命令可以在没有执行任何探测的情况下成功退出。命令读取磁盘上的配置，请指定运行实例所用的文件，编辑后重启服务。
+请使用运行实例的配置文件，编辑后重启服务。配置中无通道、IPC 不可用、无法唯一匹配、通道未连接或本机探测失败时，命令以非零状态退出。匹配依据为名称、SSH 别名、方向、模式和端点。状态快照无法证明目标应用可用。
 
 | 检查 | 能确认什么 |
 |---|---|
 | `validate` | 解析配置和 SSH 别名。不会登录 SSH 或请求应用。 |
 | `status` | 运行中的进程报告监听状态和 SSH 健康度。IPC 不可用时按配置显示已停止的通道。 |
-| `test` 探测本机 TCP | 先连接，再尝试第二次连接并写入单字节 `X`。可发现部分连接重置、管道断开等问题，不检查应用响应。 |
-| `test` 探测本机 Unix Socket | 只尝试连接套接字。 |
-| `remote->local` | 跳过，请在 SSH 服务器上使用实际客户端。 |
+| `test` 探测本机 TCP | 核对运行状态后只连接一次，不写入数据。 |
+| `test` 探测本机 Unix Socket | 核对运行状态后连接套接字，不写入数据。 |
+| `remote->local` | 检查服务报告的远端注册状态，请在 SSH 服务器上使用实际客户端验证。 |
 
-如果协议不适合接收任意字节，请直接使用对应协议的客户端。
+即使不写入数据，建立本地连接也可能让服务向目标发起连接。
 
 ### 手动验证
 

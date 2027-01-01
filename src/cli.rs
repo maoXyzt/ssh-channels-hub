@@ -121,11 +121,11 @@ will need a password in config.toml.")]
     format: HostOutputFormat,
   },
 
-  /// Probe local TCP or Unix listeners, skipping reverse forwards.
+  /// Check live channel setup and probe local listeners without sending data.
   #[command(long_about = "\
-Probe each local->remote listener. TCP probes can send a single X byte.
-Unix socket probes only connect. A successful probe does not confirm that
-the destination application works. Test remote->local routes from the SSH server.")]
+Check each configured channel against live IPC status. Local TCP and Unix
+listeners receive a connection without payload. Reverse forwards report
+registration only. Use an application client to verify end-to-end traffic.")]
   Test {
     /// config.toml to test against (overrides -c).
     #[arg(short, long, value_name = "FILE")]

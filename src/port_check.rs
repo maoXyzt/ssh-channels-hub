@@ -53,70 +53,23 @@ pub async fn check_ports(endpoints: &[(String, u16)]) -> Result<Vec<(String, u16
   Ok(occupied)
 }
 
-/// Test if a TCP connection can be established to a port
-/// This is useful for verifying that a port forwarding channel is actually working
+/// A connect-only listener check. No application data is sent.
 pub async fn test_port_connection(host: &str, port: u16) -> Result<bool> {
-  let addr = format!("{}:{}", host, port);
-
-  // Try to connect with a timeout
-  match timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await {
-    Ok(Ok(_)) => Ok(true),
-    Ok(Err(_)) => Ok(false),
-    Err(_) => Ok(false), // Timeout
-  }
-}
-
-/// Test if an SSH tunnel is actually working by attempting to send/receive data
-/// This detects cases where the local port is listening but the SSH connection is dead
-pub async fn test_tunnel_connection(host: &str, port: u16) -> Result<bool> {
-  use tokio::io::AsyncWriteExt;
-
-  let addr = format!("{}:{}", host, port);
-
-  // Try to connect with a timeout
-  let mut stream = match timeout(Duration::from_secs(2), TcpStream::connect(&addr)).await {
-    Ok(Ok(s)) => s,
-    Ok(Err(_)) => return Ok(false),
-    Err(_) => return Ok(false), // Timeout
+  let target = match host.parse::<std::net::IpAddr>() {
+    Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
+    Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
+    _ => host,
   };
-
-  // Try to send a small amount of data to verify the tunnel is working
-  // If the SSH connection is dead, this will fail with connection reset
-  match timeout(Duration::from_secs(1), stream.write_all(b"X")).await {
-    Ok(Ok(_)) => {
-      // Successfully sent data, tunnel appears to be working
-      Ok(true)
-    }
-    Ok(Err(e)) => {
-      // Check if it's a connection reset error (SSH tunnel is dead)
-      if e.kind() == std::io::ErrorKind::ConnectionReset
-        || e.kind() == std::io::ErrorKind::BrokenPipe
-      {
-        Ok(false)
-      } else {
-        // Other error, but connection was established, so consider it working
-        Ok(true)
-      }
-    }
-    Err(_) => {
-      // Timeout on write, but connection was established
-      // This might happen if the remote service doesn't respond, but tunnel is working
-      Ok(true)
-    }
-  }
+  Ok(matches!(
+    timeout(Duration::from_secs(2), TcpStream::connect((target, port))).await,
+    Ok(Ok(_))
+  ))
 }
 
-// /// Test multiple port connections and return results
-// pub async fn test_port_connections(connections: &[(String, u16)]) -> Vec<(String, u16, bool)> {
-//     let mut results = Vec::new();
-
-//     for (host, port) in connections {
-//         let connected = test_port_connection(host, *port).await.unwrap_or(false);
-//         results.push((host.clone(), *port, connected));
-//     }
-
-//     results
-// }
+/// Compatibility alias. A successful connection does not verify the SSH route.
+pub async fn test_tunnel_connection(host: &str, port: u16) -> Result<bool> {
+  test_port_connection(host, port).await
+}
 
 #[cfg(test)]
 mod tests {

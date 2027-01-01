@@ -219,7 +219,7 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 | `stop` | 通过 IPC 通知运行中的进程优雅退出。 |
 | `restart` | 停止当前服务，再以 daemon 模式重新启动。 |
 | `status` | 显示服务状态、每条 channel 的实时健康状态（Connecting / Connected / Reconnecting / Failed / Stopped）、PID 和端点信息。添加 `--watch / -w` 可持续刷新，刷新间隔由 `--interval / -n` 控制（单位为秒，默认为 2）。 |
-| `test` | 探测本地监听器，跳过反向通道。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
+| `test` | 通过 IPC 核对运行状态，检查本地监听和反向注册。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
 | `validate` | 根据 `~/.ssh/config` 解析每个 channel，并列出问题。 |
 | `generate -o draft.toml` | 根据 SSH 别名生成注释模板，覆盖指定文件。 |
 | `hosts` | 扫描 SSH config alias，显示本工具是否支持每个 host。脚本使用时可添加 `--format json`。 |
