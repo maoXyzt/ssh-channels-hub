@@ -41,7 +41,20 @@ fn main() -> AnyhowResult<()> {
   }
 
   // Initialize logging
-  init_logging(cli.debug, matches!(cli.command, Commands::Start { .. }))?;
+  init_logging(
+    cli.debug,
+    matches!(
+      cli.command,
+      Commands::Status { json: true, .. }
+        | Commands::Validate { json: true, .. }
+        | Commands::Test { json: true }
+        | Commands::Port { .. }
+        | Commands::Hosts {
+          format: HostOutputFormat::Json,
+          ..
+        }
+    ),
+  )?;
 
   // Determine config path
   let config_path = cli.config.clone().unwrap_or_else(AppConfig::default_path);
@@ -62,9 +75,7 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       handle_start(config_path, daemon, cli.debug).await?;
     }
     Commands::Port { name } => {
-      let status = tokio::time::timeout(Duration::from_secs(3), query_status_via_ipc(&config_path))
-        .await
-        .context("Status timeout")??;
+      let status = query_status_via_ipc(&config_path).await?;
       println!("{}", status.listener_port(&name)?);
     }
     Commands::Stop => {
@@ -124,7 +135,7 @@ async fn spawn_daemon(config_path: &Path, debug: bool) -> AnyhowResult<()> {
 }
 
 /// Initialize logging subsystem
-fn init_logging(debug: bool, starting: bool) -> AnyhowResult<()> {
+fn init_logging(debug: bool, machine_output: bool) -> AnyhowResult<()> {
   let filter = if debug {
     EnvFilter::new("debug")
   } else {
@@ -133,7 +144,7 @@ fn init_logging(debug: bool, starting: bool) -> AnyhowResult<()> {
 
   // Detached startup reserves stderr for the readiness handshake.
   use tracing_subscriber::fmt::writer::BoxMakeWriter;
-  let writer = if starting {
+  let writer = if !machine_output {
     BoxMakeWriter::new(std::io::stdout)
   } else {
     BoxMakeWriter::new(std::io::stderr)
@@ -494,7 +505,9 @@ async fn query_status_via_ipc(config_path: &Path) -> AnyhowResult<service::Servi
   let port = daemon::read_port(config_path)
     .context("Read port file")?
     .context("Read port file (is service running?)")?;
-  query_status_port(port).await
+  tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
+    .await
+    .context("Status timeout")?
 }
 
 async fn query_status_port(port: u16) -> AnyhowResult<service::ServiceStatus> {
@@ -590,11 +603,7 @@ struct StatusFrame {
 /// non-blocking enough for the watch loop.
 async fn render_status_once(config_path: &Path) -> StatusFrame {
   // IPC fast path — daemon is alive
-  match tokio::time::timeout(Duration::from_secs(3), query_status_via_ipc(config_path))
-    .await
-    .context("Status timeout")
-    .and_then(|r| r)
-  {
+  match query_status_via_ipc(config_path).await {
     Ok(status) => {
       let pid = std::fs::read_to_string(pid_file_path(config_path))
         .ok()
@@ -853,6 +862,15 @@ impl CheckReport {
   }
 }
 
+fn print_diagnostics(warnings: &[String], errors: &[String]) {
+  for warning in warnings {
+    ui::warn(warning);
+  }
+  for error in errors {
+    ui::fail(error);
+  }
+}
+
 fn handle_validate(
   path: &Path,
   strict: bool,
@@ -877,12 +895,7 @@ fn handle_validate(
     }
   }
   if !json {
-    for warning in &report.warnings {
-      ui::warn(warning);
-    }
-    for error in &report.errors {
-      ui::fail(error);
-    }
+    print_diagnostics(&report.warnings, &report.errors);
   }
   anyhow::ensure!(
     report.errors.is_empty(),
@@ -908,12 +921,7 @@ fn handle_validate(
   })?;
   let preflight = config::check_jump_preflight(&channels, None);
   if !json {
-    for warning in &preflight.warnings {
-      ui::warn(warning);
-    }
-    for error in &preflight.errors {
-      ui::fail(error);
-    }
+    print_diagnostics(&preflight.warnings, &preflight.errors);
   }
   report.warnings.extend(preflight.warnings);
   report.errors.extend(preflight.errors);
@@ -1308,6 +1316,33 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn readiness_requires_a_running_nonempty_set_and_unambiguous_selection() {
+    let mut snapshot = ServiceStatus {
+      state: ServiceState::Running,
+      channels: vec![],
+    };
+    assert!(!ready(&snapshot, None));
+    snapshot.channels.push(ch("db", ChannelHealth::Connected));
+    assert!(ready(&snapshot, None));
+    assert!(ready(&snapshot, Some("db")));
+    snapshot.channels.push(ch("db", ChannelHealth::Connected));
+    assert!(!ready(&snapshot, Some("db")));
+    snapshot.state = ServiceState::Stopped;
+    assert!(!ready(&snapshot, None));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn wait_honors_overall_timeout_when_daemon_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = tokio::time::Instant::now();
+    let err = wait_ready(&dir.path().join("config.toml"), 2, None)
+      .await
+      .unwrap_err();
+    assert!(err.to_string().contains("Timed out"));
+    assert!(start.elapsed() >= Duration::from_secs(2));
   }
 
   #[test]

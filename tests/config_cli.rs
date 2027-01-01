@@ -245,3 +245,29 @@ fn machine_reports_keep_stdout_parseable_and_secrets_private() {
     assert!(!format!("{output:?}").contains("secret-value"));
   }
 }
+
+#[tokio::test]
+async fn watch_prints_one_json_snapshot_per_line() {
+  use tokio::io::{AsyncBufReadExt, BufReader};
+  let dir = setup();
+  fs::write(dir.path().join("config.toml"), "channels=[]").unwrap();
+  let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+    .current_dir(dir.path())
+    .args(["status", "--watch", "--json", "-n", "1"])
+    .stdout(std::process::Stdio::piped())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+  let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+  for _ in 0..2 {
+    let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snapshot["ready"], false);
+    assert!(snapshot["error"].is_null());
+  }
+  child.kill().await.unwrap();
+}
