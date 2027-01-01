@@ -82,10 +82,15 @@ Load config.toml
 
 #### Forwarding
 
-- `local->remote`: a local `TcpListener` accepts connections and opens one
+- `local->remote`: a local TCP or Unix listener accepts connections and opens one
   `direct-tcpip` SSH channel per connection.
 - `remote->local`: the client registers `tcpip-forward`; each
   `forwarded-tcpip` callback connects to the configured local endpoint.
+
+For remote Unix paths, SSH uses `direct-streamlocal@openssh.com` or
+`streamlocal-forward@openssh.com` and `forwarded-streamlocal@openssh.com`.
+Reverse dispatch uses separate keys for TCP ports and exact socket paths.
+A denied Unix registration disables that route, including after reconnect.
 
 Both directions copy data asynchronously in both directions in the default TCP
 mode. A reverse forward in `http-gateway` mode instead passes the SSH stream to
@@ -227,10 +232,14 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 
 #### 转发
 
-- `local->remote`：本地 `TcpListener` 接受连接，每个连接打开一个
+- `local->remote`：本地 TCP 或 Unix 监听器 接受连接，每个连接打开一个
   `direct-tcpip` SSH channel。
 - `remote->local`：客户端注册 `tcpip-forward`，每个 `forwarded-tcpip` 回调连接
   配置的本地 endpoint。
+
+远端 Unix 路径使用 OpenSSH 的 `direct-streamlocal` 或 `streamlocal-forward`
+和 `forwarded-streamlocal`。反向路由区分 TCP 端口和完整套接字路径。
+即使在重连时，Unix 监听请求遭拒也只会停用受影响的通道。
 
 默认 TCP 模式下，两种方向都以异步方式双向复制数据。`http-gateway` 模式的
 反向转发会把 SSH stream 交给 `http_gateway.rs`，由其向固定 HTTPS 上游代理

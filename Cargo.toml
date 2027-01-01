@@ -45,6 +45,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-
 hyper-rustls = { version = "0.27.11", default-features = false, features = ["http1", "native-tokio", "aws-lc-rs", "tls12"] }
 hyper-util = { version = "0.1.23", features = ["client", "client-legacy", "http1", "tokio"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31.4", features = ["fs", "user"] }
+
 # Drives `cargo release <patch|minor|major|x.y.z> --execute`: bumps the
 # version in Cargo.toml + Cargo.lock, commits, tags `v<version>`, and pushes.
 # CI takes over after the tag lands and runs `cargo publish`, so the local

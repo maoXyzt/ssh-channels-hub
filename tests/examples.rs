@@ -18,6 +18,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
     let types = channels
       .iter()
       .map(|channel| match channel.params {
+        Stream { .. } => "stream",
         DirectTcpIp { .. } => "local",
         ForwardedTcpIp {
           mode: ChannelMode::HttpGateway,
@@ -32,6 +33,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       })
       .collect::<Vec<_>>();
     let expected = match path.file_stem().unwrap().to_str().unwrap() {
+      "unix-sockets" => vec!["stream", "stream"],
       "reverse-http" => vec!["HTTP"],
       "reverse-mixed" => vec!["Mixed (SOCKS5/HTTP)"],
       "reverse-socks5" => vec!["SOCKS5"],

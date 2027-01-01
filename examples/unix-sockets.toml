@@ -1,0 +1,17 @@
+# Replace my-server and the absolute paths with your SSH alias and server paths.
+# The SSH server must allow streamlocal forwarding. Use a private directory
+# for the remote listener and ensure the path is free before starting.
+[[channels]]
+name = "remote-postgres"
+hostname = "my-server"
+direction = "local->remote"
+local = "127.0.0.1:15432"
+remote = "unix:/var/run/postgresql/.s.PGSQL.5432"
+
+[[channels]]
+name = "local-web"
+hostname = "my-server"
+direction = "remote->local"
+local = "127.0.0.1:8080"
+remote = "unix:/home/alice/private/web.sock"
+# On the server: curl --unix-socket /home/alice/private/web.sock http://localhost/

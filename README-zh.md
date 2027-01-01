@@ -99,6 +99,7 @@ ssh-channels-hub start          # Ctrl+C 退出
 | 我想做什么 | 配置示例 |
 |---|---|
 | 在一端访问另一端的固定端口 | [本机访问数据库](examples/local-forward.toml) · [远端访问本机网站](examples/remote-forward.toml) |
+| 转发 Unix Socket | [正向和反向示例](examples/unix-sockets.toml) |
 | 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
 | 让远端访问固定的 HTTPS 服务 | [客户端处理 TLS](examples/https-passthrough.toml) · [本机网关处理 TLS](examples/http-gateway.toml) |
 | 经跳板机连接或与其他设备共享 | [ProxyJump](examples/proxy-jump.toml) · [局域网共享](examples/lan-sharing.toml) |
@@ -123,8 +124,8 @@ ssh-channels-hub start          # Ctrl+C 退出
 name      = "string"                            # 必填，唯一标识
 hostname  = "ssh-config-alias"                  # 必填，来自 ~/.ssh/config 的 alias
 direction = "local->remote" | "remote->local"   # 必填
-local     = "port" | "host:port" | "URL"  # tcp 和 http-gateway 必填
-remote    = "port" | "host:port" | "URL"        # 必填，远端这一侧的地址
+local     = "port" | "host:port" | "URL" | "unix:/path"  # tcp 和 http-gateway 必填
+remote    = "port" | "host:port" | "URL" | "unix:/path"        # 必填，远端这一侧的地址
 mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # 可选，默认 tcp
 ```
 
@@ -132,6 +133,8 @@ mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # 可选，默
 
 - **`local->remote`**（≈ `ssh -L`）：本机监听 `local`，新连接由服务器转发到 `remote`。
 - **`remote->local`**（≈ `ssh -R`）：服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
+
+默认 `tcp` 模式下，两端都可以使用 `unix:/绝对路径`，也可以一端用 TCP、另一端用 Unix Socket。本机 Unix Socket 需要 Unix 系统。本机监听请使用权限为 `0700` 的私有目录。远端路径需要 SSH 服务器允许 streamlocal 转发，远端监听文件由服务器管理。
 
 每个共享 SSH 会话双向合计最多同时转发 1024 条连接。正向转发时，本地客户端等待通道建立的时间上限为 15 秒。
 

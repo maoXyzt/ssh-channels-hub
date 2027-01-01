@@ -2069,6 +2069,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "nix",
  "owo-colors",
  "rand",
  "russh",
