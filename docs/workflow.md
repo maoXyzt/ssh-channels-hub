@@ -89,10 +89,10 @@ and Web page.
 #### `local->remote` (`ssh -L`)
 
 ```text
-Bind local TcpListener
+Bind local TcpListener or UnixListener
   -> mark channel Connected
   -> accept a local connection
-  -> open direct-tcpip to the remote endpoint
+  -> open direct-tcpip or direct-streamlocal to the remote endpoint
   -> copy bytes in both directions
   -> close the SSH channel when the stream ends
 ```
@@ -104,10 +104,10 @@ Late replies are drained for up to 45 more seconds before route recovery.
 #### `remote->local` (`ssh -R`)
 
 ```text
-Request tcpip-forward on the server
-  -> record the actual remote bind port
+Request tcpip-forward or streamlocal-forward on the server
+  -> record the actual remote bind port or socket path
   -> mark channel Connected
-  -> receive a forwarded-tcpip callback
+  -> receive a forwarded-tcpip or forwarded-streamlocal callback
   -> connect to the configured local endpoint
   -> copy bytes in both directions
 ```
@@ -243,10 +243,10 @@ SshManager::start
 #### `local->remote`（`ssh -L`）
 
 ```text
-绑定本地 TcpListener
+绑定本地 TcpListener 或 UnixListener
   -> 将 channel 标记为 Connected
   -> 接受本地连接
-  -> 向远端 endpoint 打开 direct-tcpip
+  -> 向远端 endpoint 打开 direct-tcpip 或 direct-streamlocal
   -> 双向复制数据
   -> stream 结束时关闭 SSH channel
 ```
@@ -256,10 +256,10 @@ SshManager::start
 #### `remote->local`（`ssh -R`）
 
 ```text
-向服务器请求 tcpip-forward
-  -> 记录实际远端绑定端口
+向服务器请求 tcpip-forward 或 streamlocal-forward
+  -> 记录实际远端绑定端口 或 套接字路径
   -> 将 channel 标记为 Connected
-  -> 接收 forwarded-tcpip 回调
+  -> 接收 forwarded-tcpip 或 forwarded-streamlocal 回调
   -> 连接配置的本地 endpoint
   -> 双向复制数据
 ```

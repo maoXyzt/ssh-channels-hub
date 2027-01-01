@@ -99,6 +99,7 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 | Goal | Examples |
 |---|---|
 | Reach a fixed port on the other machine | [Remote database](examples/local-forward.toml) · [Local website](examples/remote-forward.toml) |
+| Forward Unix sockets | [Both directions](examples/unix-sockets.toml) |
 | Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
 | Reach one HTTPS service from the server | [Client handles TLS](examples/https-passthrough.toml) · [Gateway handles TLS](examples/http-gateway.toml) |
 | Connect via a bastion or share access | [ProxyJump](examples/proxy-jump.toml) · [LAN sharing](examples/lan-sharing.toml) |
@@ -125,8 +126,8 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 name      = "string"                            # required, unique identifier
 hostname  = "ssh-config-alias"                  # required; resolves via ~/.ssh/config
 direction = "local->remote" | "remote->local"   # required
-local     = "port" | "host:port" | "URL"  # required for tcp and http-gateway
-remote    = "port" | "host:port" | "URL"        # required, the SSH server's side
+local     = "port" | "host:port" | "URL" | "unix:/path"  # required for tcp and http-gateway
+remote    = "port" | "host:port" | "URL" | "unix:/path"        # required, the SSH server's side
 mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # optional, default: tcp
 ```
 
@@ -134,6 +135,8 @@ mode      = "tcp" | "http-gateway" | "socks5" | "http" | "mixed"  # optional, de
 
 - `local->remote` (≈ `ssh -L`): this machine listens on `local`; the server dials `remote` for each connection.
 - `remote->local` (≈ `ssh -R`): the server listens on `remote`. This machine connects to `local` or to the destination requested by the proxy client.
+
+In default `tcp` mode, use `unix:/absolute/path` on either or both sides. Local Unix sockets require Unix. Put local listeners in a private directory with mode `0700`. Remote paths require SSH streamlocal forwarding and the server manages remote listener files.
 
 Each shared SSH session handles up to 1024 concurrent relays across both directions. Local clients wait up to 15 seconds for a direct channel to open.
 

@@ -9,6 +9,7 @@
 | Goal | File | Where to test |
 |---|---|---|
 | Connect to PostgreSQL on the server | [local-forward.toml](local-forward.toml) | Local |
+| Forward Unix sockets in both directions | [unix-sockets.toml](unix-sockets.toml) | Local and remote |
 | Reach a local development site from the server | [remote-forward.toml](remote-forward.toml) | Server |
 | Reach multiple destinations without a separate proxy | [reverse-socks5.toml](reverse-socks5.toml) · [reverse-http.toml](reverse-http.toml) · [reverse-mixed.toml](reverse-mixed.toml) | Server |
 | Reuse a local HTTP proxy | [forward-existing-proxy.toml](forward-existing-proxy.toml) | Server |

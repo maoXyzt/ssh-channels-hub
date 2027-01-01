@@ -54,6 +54,10 @@ direction = "local->remote"
 local     = "0.0.0.0:8080"
 remote    = "127.0.0.1:80"
 
+# Fixed forwards also accept unix:/absolute/path on either or both sides.
+# Local Unix listeners require a private directory (0700) and a free path.
+# See examples/unix-sockets.toml for both directions.
+
 # Expose a local service on the SSH server:
 # [[channels]]
 # name      = "expose-local-web"

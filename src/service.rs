@@ -128,24 +128,38 @@ fn same_ssh_route(left: &ChannelConfig, right: &ChannelConfig) -> bool {
     && left.proxy_jumps == right.proxy_jumps
 }
 
-fn remote_bind_port(config: &ChannelConfig) -> Option<u16> {
+#[derive(PartialEq)]
+enum RemoteBind<'a> {
+  Tcp(u16),
+  Unix(&'a str),
+}
+
+fn remote_bind(config: &ChannelConfig) -> Option<RemoteBind<'_>> {
   match config.params {
+    ChannelTypeParams::Stream {
+      direction: Direction::RemoteToLocal,
+      ref remote,
+      ..
+    } => remote
+      .unix_path()
+      .map(RemoteBind::Unix)
+      .or_else(|| (remote.port != 0).then_some(RemoteBind::Tcp(remote.port))),
     ChannelTypeParams::ReverseProxy {
       remote_bind_port, ..
     }
     | ChannelTypeParams::ForwardedTcpIp {
       remote_bind_port, ..
-    } if remote_bind_port != 0 => Some(remote_bind_port),
+    } if remote_bind_port != 0 => Some(RemoteBind::Tcp(remote_bind_port)),
     _ => None,
   }
 }
 
 fn can_share_session(group: &[ChannelConfig], candidate: &ChannelConfig) -> bool {
   same_ssh_route(&group[0], candidate)
-    && remote_bind_port(candidate).is_none_or(|port| {
+    && remote_bind(candidate).is_none_or(|bind| {
       group
         .iter()
-        .all(|existing| remote_bind_port(existing) != Some(port))
+        .all(|existing| remote_bind(existing).as_ref() != Some(&bind))
     })
 }
 
@@ -250,6 +264,21 @@ impl ServiceManager {
         Ok(_) => {
           for channel_config in &channel_group {
             match &channel_config.params {
+              ChannelTypeParams::Stream {
+                direction,
+                local,
+                remote,
+              } => {
+                let arrow = if *direction == Direction::LocalToRemote {
+                  "→"
+                } else {
+                  "←"
+                };
+                ui::success(format!(
+                  "{}  {local} {arrow} {remote}  via {}@{}",
+                  channel_config.name, channel_config.username, channel_config.host
+                ));
+              }
               ChannelTypeParams::ReverseProxy {
                 mode,
                 remote_bind_host,

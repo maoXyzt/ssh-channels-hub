@@ -1,0 +1,255 @@
+//! Run the real client against a local SSH server with an isolated known_hosts.
+#![cfg(unix)]
+use russh::keys::{Algorithm, PrivateKey};
+use russh::server::{self, Auth, Handle, Session};
+use std::{fs, sync::Arc, time::Duration};
+use tokio::{
+  io::{AsyncReadExt, AsyncWriteExt},
+  net::{TcpListener, UnixListener, UnixStream},
+  process::Command,
+  sync::oneshot,
+  time::timeout,
+};
+
+struct Server {
+  ready: Option<oneshot::Sender<Handle>>,
+}
+
+impl server::Handler for Server {
+  type Error = russh::Error;
+
+  async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+    assert_eq!((user, password), ("test", "fixture"));
+    Ok(Auth::Accept)
+  }
+
+  async fn channel_open_direct_streamlocal(
+    &mut self,
+    channel: russh::Channel<server::Msg>,
+    path: &str,
+    reply: server::ChannelOpenHandle,
+    _: &mut Session,
+  ) -> Result<(), Self::Error> {
+    assert_eq!(path, "/run/service.sock");
+    reply.accept().await;
+    tokio::spawn(async move {
+      let mut stream = channel.into_stream();
+      let mut buf = [0; 4];
+      stream.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"ping");
+      stream.write_all(b"pong").await.unwrap();
+    });
+    Ok(())
+  }
+
+  async fn tcpip_forward(
+    &mut self,
+    _: &str,
+    port: &mut u32,
+    _: &mut Session,
+  ) -> Result<bool, Self::Error> {
+    assert_eq!(*port, 9001);
+    Ok(true)
+  }
+
+  async fn streamlocal_forward(
+    &mut self,
+    path: &str,
+    session: &mut Session,
+  ) -> Result<bool, Self::Error> {
+    if path == "/run/denied.sock" {
+      return Ok(false);
+    }
+    if path == "/run/web.sock" {
+      return Ok(true);
+    }
+    assert_eq!(path, "/run/reverse.sock");
+    self
+      .ready
+      .take()
+      .unwrap()
+      .send(session.handle())
+      .ok()
+      .unwrap();
+    Ok(true)
+  }
+}
+
+#[tokio::test]
+async fn unix_forwards_share_session_and_recover() {
+  use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+  let ssh = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let port = ssh.local_addr().unwrap().port();
+  let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+  let home = std::path::Path::new("/tmp").join(format!("sch-unix-{}-{port}", std::process::id()));
+  fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+  let listener = home.join("local.sock");
+  let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let web_port = web.local_addr().unwrap().port();
+  let target = UnixListener::bind(home.join("target.sock")).unwrap();
+  fs::write(home.join("occupied"), "keep").unwrap();
+  fs::create_dir(home.join(".ssh")).unwrap();
+  fs::write(
+    home.join(".ssh/config"),
+    format!("Host fixture\n HostName 127.0.0.1\n Port {port}\n User test\n"),
+  )
+  .unwrap();
+  fs::write(
+    home.join(".ssh/known_hosts"),
+    format!(
+      "[127.0.0.1]:{port} {}\n",
+      key.public_key().to_openssh().unwrap()
+    ),
+  )
+  .unwrap();
+  fs::write(
+    home.join("config.toml"),
+    format!(
+      r#"
+[web]
+enabled = false
+[auth.fixture]
+password = "fixture"
+[[channels]]
+name = "denied"
+hostname = "fixture"
+direction = "remote->local"
+local = "80"
+remote = "unix:/run/denied.sock"
+[[channels]]
+name = "tcp-to-unix"
+hostname = "fixture"
+direction = "remote->local"
+local = "unix:{0}/target.sock"
+remote = "9001"
+[[channels]]
+name = "unix-to-tcp"
+hostname = "fixture"
+direction = "remote->local"
+local = "{web_port}"
+remote = "unix:/run/web.sock"
+[[channels]]
+name = "reverse"
+hostname = "fixture"
+direction = "remote->local"
+local = "unix:{0}/target.sock"
+remote = "unix:/run/reverse.sock"
+[[channels]]
+name = "occupied"
+hostname = "fixture"
+direction = "local->remote"
+local = "unix:{0}/occupied"
+remote = "80"
+[[channels]]
+name = "direct"
+hostname = "fixture"
+direction = "local->remote"
+local = "unix:{0}/local.sock"
+remote = "unix:/run/service.sock"
+"#,
+      home.display()
+    ),
+  )
+  .unwrap();
+  let mut config = server::Config::default();
+  config.keys.push(key);
+  let config = Arc::new(config);
+  let mut child = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+    .env("HOME", &home)
+    .current_dir(&home)
+    .arg("start")
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+
+  let result = timeout(Duration::from_secs(25), async {
+    for round in 0..2 {
+      let (socket, _) = ssh.accept().await.unwrap();
+      let (tx, rx) = oneshot::channel();
+      let _session = server::run_stream(config.clone(), socket, Server { ready: Some(tx) })
+        .await
+        .unwrap();
+      let handle = rx.await.unwrap();
+      let mut remote = handle
+        .channel_open_forwarded_streamlocal("/run/reverse.sock")
+        .await
+        .unwrap()
+        .into_stream();
+      let (mut local, _) = target.accept().await.unwrap();
+      remote.write_all(b"test").await.unwrap();
+      let mut buf = [0; 4];
+      local.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"test");
+      local.write_all(b"back").await.unwrap();
+      remote.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"back");
+      assert!(
+        handle
+          .channel_open_forwarded_streamlocal("/run/unknown.sock")
+          .await
+          .is_err()
+      );
+
+      let mut mixed = handle
+        .channel_open_forwarded_tcpip("127.0.0.1", 9001, "127.0.0.1", 12345)
+        .await
+        .unwrap()
+        .into_stream();
+      let (mut unix, _) = target.accept().await.unwrap();
+      mixed.write_all(b"unix").await.unwrap();
+      unix.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"unix");
+      let mut http = handle
+        .channel_open_forwarded_streamlocal("/run/web.sock")
+        .await
+        .unwrap()
+        .into_stream();
+      let (mut tcp, _) = web.accept().await.unwrap();
+      tcp.write_all(b"http").await.unwrap();
+      http.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"http");
+
+      let mut direct = loop {
+        if let Ok(conn) = UnixStream::connect(&listener).await {
+          break conn;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      };
+      assert_eq!(
+        fs::metadata(&listener).unwrap().permissions().mode() & 0o777,
+        0o600
+      );
+      direct.write_all(b"ping").await.unwrap();
+      direct.read_exact(&mut buf).await.unwrap();
+      assert_eq!(&buf, b"pong");
+      if round == 0 {
+        handle
+          .disconnect(
+            russh::Disconnect::ByApplication,
+            "reconnect".into(),
+            "en".into(),
+          )
+          .await
+          .unwrap();
+        assert_eq!(local.read(&mut buf).await.unwrap(), 0);
+      } else {
+        assert!(
+          Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+            .env("HOME", &home)
+            .current_dir(&home)
+            .arg("stop")
+            .status()
+            .await
+            .unwrap()
+            .success()
+        );
+        assert!(child.wait().await.unwrap().success());
+        assert!(!listener.exists());
+      }
+    }
+  })
+  .await;
+  assert_eq!(fs::read_to_string(home.join("occupied")).unwrap(), "keep");
+  fs::remove_dir_all(home).unwrap();
+  result.unwrap();
+}

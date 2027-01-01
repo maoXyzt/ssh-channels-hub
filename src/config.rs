@@ -61,6 +61,7 @@ impl Serialize for Direction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointScheme {
+  Unix,
   Http,
   Https,
 }
@@ -68,6 +69,7 @@ pub enum EndpointScheme {
 impl EndpointScheme {
   fn as_str(self) -> &'static str {
     match self {
+      Self::Unix => "unix",
       Self::Http => "http",
       Self::Https => "https",
     }
@@ -75,7 +77,8 @@ impl EndpointScheme {
 }
 
 /// `host:port`, `[ipv6]:port`, bare `port` (host defaults to 127.0.0.1), or an
-/// HTTP/HTTPS URL (path components are ignored).
+/// HTTP/HTTPS URL (path components are ignored). For unix:/absolute/path,
+/// host holds the socket path and port is unused.
 ///
 /// Examples:
 /// - `"3306"`                        → `127.0.0.1:3306`
@@ -91,6 +94,18 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+  pub fn unix_path(&self) -> Option<&str> {
+    (self.scheme == Some(EndpointScheme::Unix)).then_some(&self.host)
+  }
+
+  pub(crate) fn tcp(host: &str, port: u16) -> Self {
+    Self {
+      host: host.into(),
+      port,
+      scheme: None,
+    }
+  }
+
   fn parse(s: &str) -> Result<Self> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -98,6 +113,22 @@ impl Endpoint {
         "endpoint cannot be empty; expected \"port\", \"host:port\", or an HTTP/HTTPS URL"
           .to_string(),
       ));
+    }
+
+    if let Some(path) = trimmed.strip_prefix("unix:/") {
+      if path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || path.chars().any(char::is_control)
+        || s != trimmed
+      {
+        return Err(AppError::Config(format!(
+          "invalid Unix socket path {s:?}, expected unix:/absolute/path"
+        )));
+      }
+      return Ok(Self {
+        host: format!("/{path}"),
+        port: 0,
+        scheme: Some(EndpointScheme::Unix),
+      });
     }
 
     if trimmed.contains("://") {
@@ -228,6 +259,9 @@ impl Serialize for Endpoint {
   where
     S: Serializer,
   {
+    if self.unix_path().is_some() {
+      return serializer.collect_str(self);
+    }
     let authority = if self.host.contains(':') {
       format!("[{}]:{}", self.host, self.port)
     } else {
@@ -242,7 +276,9 @@ impl Serialize for Endpoint {
 
 impl std::fmt::Display for Endpoint {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    if self.host.contains(':') {
+    if let Some(path) = self.unix_path() {
+      write!(f, "unix:{path}")
+    } else if self.host.contains(':') {
       write!(f, "[{}]:{}", self.host, self.port)
     } else {
       write!(f, "{}:{}", self.host, self.port)
@@ -329,6 +365,12 @@ pub struct JumpHopConfig {
 /// Parameters for each underlying SSH channel type. Names mirror RFC 4254.
 #[derive(Debug, Clone)]
 pub enum ChannelTypeParams {
+  /// Fixed forward with a Unix socket on at least one side.
+  Stream {
+    direction: Direction,
+    local: Endpoint,
+    remote: Endpoint,
+  },
   /// Local port forwarding (ssh -L): listen locally, forward to remote dest.
   DirectTcpIp {
     listen_host: String,
@@ -496,6 +538,21 @@ impl Default for ReconnectionConfig {
 impl ConnectionConfig {
   /// Check channel semantics without reading SSH configuration or probing ports.
   pub(crate) fn validate(&self) -> Result<()> {
+    let local_socket = self.local.as_ref().and_then(Endpoint::unix_path);
+    if local_socket.is_some() && !cfg!(unix) {
+      return Err(AppError::Config(format!(
+        "Channel '{}': local Unix sockets require Unix",
+        self.name
+      )));
+    }
+    if (local_socket.is_some() || self.remote.unix_path().is_some())
+      && self.mode != ChannelMode::Tcp
+    {
+      return Err(AppError::Config(format!(
+        "Channel '{}': Unix sockets require fixed forwarding (tcp mode)",
+        self.name
+      )));
+    }
     if self.mode != ChannelMode::Tcp && self.direction != Direction::RemoteToLocal {
       return Err(AppError::Config(format!(
         "Channel '{}': {} requires remote->local direction",
@@ -547,12 +604,15 @@ impl ConnectionConfig {
     Ok(())
   }
 
-  /// `(host, port)` bound on this machine, or `None` when the bind happens on the server.
+  /// `(host, port)` bound on this machine, or `None` for Unix or remote listeners.
   pub fn local_listen_bind(&self) -> Option<(String, u16)> {
-    self.listener().map(|e| (e.host.clone(), e.port))
+    self
+      .listener()
+      .filter(|e| e.unix_path().is_none())
+      .map(|e| (e.host.clone(), e.port))
   }
 
-  fn listener(&self) -> Option<&Endpoint> {
+  pub fn listener(&self) -> Option<&Endpoint> {
     match (&self.local, self.direction) {
       (Some(endpoint), Direction::LocalToRemote) => Some(endpoint),
       _ => None,
@@ -626,6 +686,14 @@ impl AppConfig {
       let Some(a) = left.listener() else { continue };
 
       for right in &self.channels[index + 1..] {
+        if let Some(path) = a.unix_path()
+          && right.listener().and_then(Endpoint::unix_path) == Some(path)
+        {
+          return Err(AppError::Config(format!(
+            "local listener conflict on {a}: channels '{}' and '{}'",
+            left.name, right.name
+          )));
+        }
         if let Some(b) = right.listener()
           && a.port != 0
           && a.port == b.port
@@ -759,6 +827,15 @@ impl AppConfig {
         resolve_jump_chain(&conn.hostname, entry_to_resolve, &by_alias, &default_keys)?;
 
       let params = match (conn.direction, &conn.local) {
+        (direction, Some(local))
+          if local.unix_path().is_some() || conn.remote.unix_path().is_some() =>
+        {
+          ChannelTypeParams::Stream {
+            direction,
+            local: local.clone(),
+            remote: conn.remote.clone(),
+          }
+        }
         (_, None) => ChannelTypeParams::ReverseProxy {
           mode: conn.mode,
           remote_bind_host: conn.remote.host.clone(),
@@ -1146,6 +1223,11 @@ mod tests {
       ),
       ("https://[::1]", "[::1]:443", "https://[::1]:443"),
       ("[::1]:8080", "[::1]:8080", "[::1]:8080"),
+      (
+        "unix:/run/db:1.sock",
+        "unix:/run/db:1.sock",
+        "unix:/run/db:1.sock",
+      ),
     ] {
       let config: Config = toml::from_str(&format!("local = {input:?}")).unwrap();
       assert_eq!(config.local.to_string(), display);
@@ -1229,6 +1311,42 @@ strict = true
       },
       mode: ChannelMode::Tcp,
     }
+  }
+
+  #[test]
+  fn unix_endpoints_require_absolute_paths_and_fixed_routes() {
+    for path in [
+      "unix:",
+      "unix:foo",
+      "unix:/",
+      "unix://host/s",
+      "unix:/run/../s",
+      "unix:/a/",
+      "unix:/a\0b",
+    ] {
+      assert!(Endpoint::parse(path).is_err(), "{path:?}");
+    }
+    let mut route = connection("socket", Direction::RemoteToLocal, "localhost", 80);
+    route.remote = Endpoint::parse("unix:/run/db.sock").unwrap();
+    assert!(route.validate().is_ok());
+    route.mode = ChannelMode::HttpGateway;
+    assert!(route.validate().is_err());
+    route.mode = ChannelMode::Socks5;
+    route.local = None;
+    assert!(route.validate().is_err());
+  }
+
+  #[test]
+  fn unix_listeners_are_distinct_from_ephemeral_tcp_ports() {
+    let mut route = connection("socket", Direction::LocalToRemote, "localhost", 0);
+    route.local = Some(Endpoint::parse("unix:/run/db.sock").unwrap());
+    assert_eq!(route.validate().is_ok(), cfg!(unix));
+    assert!(route.local_listen_bind().is_none());
+    let config = AppConfig {
+      channels: vec![route.clone(), route],
+      ..Default::default()
+    };
+    assert!(config.validate_local_listeners().is_err());
   }
 
   #[test]

@@ -9,6 +9,7 @@
 | 需求 | 配置文件 | 在哪里验证 |
 |---|---|---|
 | 本机连接远端 PostgreSQL | [local-forward.toml](local-forward.toml) | 本机 |
+| 正向和反向转发 Unix Socket | [unix-sockets.toml](unix-sockets.toml) | 本机和远端 |
 | 远端访问本机开发站点 | [remote-forward.toml](remote-forward.toml) | 远端 |
 | 远端通过本机网络访问多个目标，无需额外代理 | [reverse-socks5.toml](reverse-socks5.toml) · [reverse-http.toml](reverse-http.toml) · [reverse-mixed.toml](reverse-mixed.toml) | 远端 |
 | 远端复用本机已有的 HTTP 代理 | [forward-existing-proxy.toml](forward-existing-proxy.toml) | 远端 |

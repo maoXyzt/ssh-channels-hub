@@ -1,10 +1,11 @@
 mod jump_stream;
+mod local;
 mod metrics;
 mod retry;
 use metrics::Metrics;
 
 use crate::config::{
-  AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, JumpHopConfig,
+  AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, Endpoint, JumpHopConfig,
   ReconnectionConfig,
 };
 use crate::error::{AppError, Result};
@@ -20,7 +21,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::net::{TcpListener, TcpStream};
+#[cfg(test)]
+use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -217,7 +219,7 @@ struct ClientHandler {
 #[derive(Clone)]
 enum ReverseTarget {
   Proxy(ChannelMode),
-  Tcp { local_host: String, local_port: u16 },
+  Fixed(Endpoint),
   HttpGateway(Box<HttpGateway>),
 }
 
@@ -228,32 +230,28 @@ struct ReverseDestination {
 }
 
 impl ReverseDestination {
-  async fn connect(&self) -> std::io::Result<TcpStream> {
+  async fn connect(&self) -> std::io::Result<local::LocalStream> {
     match &self.target {
-      ReverseTarget::Tcp {
-        local_host,
-        local_port,
-      } => tokio::time::timeout(
-        OPEN_TIMEOUT,
-        TcpStream::connect((local_host.as_str(), *local_port)),
-      )
-      .await
-      .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?,
+      ReverseTarget::Fixed(endpoint) => {
+        tokio::time::timeout(OPEN_TIMEOUT, local::connect(endpoint))
+          .await
+          .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
+      }
       ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
-        "Expected a fixed TCP destination",
+        "Expected a fixed destination",
       )),
     }
   }
 
   async fn relay(self, channel: russh::Channel<russh::client::Msg>) {
     match self.target.clone() {
-      ReverseTarget::Tcp { .. } => match self.connect().await {
+      ReverseTarget::Fixed(_) => match self.connect().await {
         Ok(mut stream) => {
           let mut channel_stream = channel.into_stream();
           if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await
           {
-            debug!(channel = %self.channel_name, error = ?error, "Forwarded-tcpip relay ended");
+            debug!(channel = %self.channel_name, error = ?error, "Reverse relay ended");
           }
         }
         Err(error) => {
@@ -294,21 +292,20 @@ impl ReverseDestination {
 
   fn local_addr(&self) -> String {
     match &self.target {
-      ReverseTarget::Tcp {
-        local_host,
-        local_port,
-      } if local_host.contains(':') => format!("[{}]:{}", local_host, local_port),
-      ReverseTarget::Tcp {
-        local_host,
-        local_port,
-      } => format!("{}:{}", local_host, local_port),
+      ReverseTarget::Fixed(endpoint) => endpoint.to_string(),
       ReverseTarget::Proxy(mode) => mode.label().into(),
       ReverseTarget::HttpGateway(_) => "HTTP gateway".to_string(),
     }
   }
 }
 
-type ReverseRoutes = HashMap<u32, ReverseDestination>;
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ReverseBind {
+  Tcp(u32),
+  Unix(String),
+}
+
+type ReverseRoutes = HashMap<ReverseBind, ReverseDestination>;
 
 fn channel_names(configs: &[ChannelConfig]) -> String {
   configs
@@ -423,13 +420,38 @@ impl client::Handler for ClientHandler {
   async fn server_channel_open_forwarded_tcpip(
     &mut self,
     channel: russh::Channel<russh::client::Msg>,
-    connected_address: &str,
+    _connected_address: &str,
     connected_port: u32,
     _originator_address: &str,
     _originator_port: u32,
     reply: client::ChannelOpenHandle,
     _session: &mut russh::client::Session,
   ) -> std::result::Result<(), Self::Error> {
+    self
+      .forward(channel, ReverseBind::Tcp(connected_port), reply)
+      .await
+  }
+
+  async fn server_channel_open_forwarded_streamlocal(
+    &mut self,
+    channel: russh::Channel<client::Msg>,
+    socket_path: &str,
+    reply: client::ChannelOpenHandle,
+    _session: &mut client::Session,
+  ) -> std::result::Result<(), Self::Error> {
+    self
+      .forward(channel, ReverseBind::Unix(socket_path.into()), reply)
+      .await
+  }
+}
+
+impl ClientHandler {
+  async fn forward(
+    &mut self,
+    channel: russh::Channel<client::Msg>,
+    bind: ReverseBind,
+    reply: client::ChannelOpenHandle,
+  ) -> std::result::Result<(), russh::Error> {
     while let Some(result) = self.reverse_tasks.try_join_next() {
       if let Err(error) = result {
         warn!(%error, "Reverse relay task failed");
@@ -443,18 +465,17 @@ impl client::Handler for ClientHandler {
     // Wait outside the event loop until registration succeeds or setup ends.
     let mut routes = self.reverse_routes.clone();
     let cancel = self.session_cancel.clone();
-    let address = connected_address.to_owned();
     let metrics = self.metrics.clone();
     self.reverse_tasks.spawn(async move {
       let _slot = slot;
       let destination = tokio::select! {
         _ = cancel.cancelled() => return,
         _ = tokio::time::sleep(OPEN_TIMEOUT) => None,
-        result = routes.wait_for(|map| map.contains_key(&connected_port)) =>
-          result.ok().and_then(|map| map.get(&connected_port).cloned()),
+        result = routes.wait_for(|map| map.contains_key(&bind)) =>
+          result.ok().and_then(|map| map.get(&bind).cloned()),
       };
       let Some(destination) = destination else {
-        error!(connected_address = %address,connected_port,"No destination registered for forwarded-tcpip channel");
+        error!(?bind, "No destination registered for reverse channel");
         reply
           .reject(ChannelOpenFailure::AdministrativelyProhibited)
           .await;
@@ -477,6 +498,7 @@ pub struct SshManager {
   configs: Vec<ChannelConfig>,
   reconnection_config: ReconnectionConfig,
   shutdown_tx: Option<mpsc::Sender<()>>,
+  worker: Option<tokio::task::JoinHandle<()>>,
   cancellation_token: Option<CancellationToken>,
   /// Live channel health, shared with the spawned connection-group loop. Uses
   /// `std::sync::Mutex` because we only hold the lock for state writes
@@ -496,6 +518,7 @@ impl SshManager {
       reconnection_config,
       metrics: watch::Sender::new(Metrics::default()),
       shutdown_tx: None,
+      worker: None,
       cancellation_token: None,
       health,
     }
@@ -541,7 +564,7 @@ impl SshManager {
 
     set_all_health(&health, ChannelHealth::Connecting { attempt: 1 });
 
-    tokio::spawn(async move {
+    self.worker = Some(tokio::spawn(async move {
       let initial_delay = Duration::from_secs(reconnection_config.initial_delay_secs)
         .clamp(Duration::from_secs(1), EXHAUSTED_RETRY_MAX_DELAY);
       let mut exhausted_backoff = exhausted_retry_backoff(initial_delay);
@@ -661,7 +684,7 @@ impl SshManager {
       if mark_stopped {
         set_all_health(&health, ChannelHealth::Stopped);
       }
-    });
+    }));
 
     Ok(())
   }
@@ -673,6 +696,9 @@ impl SshManager {
     }
     if let Some(token) = self.cancellation_token.take() {
       token.cancel();
+    }
+    if let Some(worker) = self.worker.take() {
+      let _ = worker.await;
     }
     set_all_health(&self.health, ChannelHealth::Stopped);
     Ok(())
@@ -779,9 +805,14 @@ impl SshManager {
     {
       if matches!(
         &config.params,
-        ChannelTypeParams::ForwardedTcpIp { .. } | ChannelTypeParams::ReverseProxy { .. }
+        ChannelTypeParams::ForwardedTcpIp { .. }
+          | ChannelTypeParams::ReverseProxy { .. }
+          | ChannelTypeParams::Stream {
+            direction: Direction::RemoteToLocal,
+            ..
+          }
       ) {
-        match register_forwarded_tcpip(
+        match register_reverse(
           &mut session,
           config,
           &route_tx,
@@ -809,20 +840,27 @@ impl SshManager {
 
     drop(route_tx);
     let session = Arc::new(session);
+    let mut socket_files = Vec::new();
     let mut channel_tasks = JoinSet::new();
     for (index, (config, channel_health)) in configs.iter().zip(&health).enumerate() {
-      if matches!(&config.params, ChannelTypeParams::DirectTcpIp { .. }) {
-        match bind_direct_tcpip_listener(config, channel_health).await {
-          Ok(listener) => {
+      if let Some((listen, dest)) = direct_endpoints(&config.params) {
+        match local::Listener::bind(&listen)
+          .await
+          .map_err(|error| AppError::SshChannel(format!("Failed to bind {listen}: {error}")))
+        {
+          Ok((listener, file)) => {
+            socket_files.extend(file);
+            info!(channel=%config.name,%listen,"Local listener started");
+            set_health(channel_health, ChannelHealth::Connected);
             let metrics = metrics.clone();
             let slots = slots.clone();
             let session = session.clone();
-            let config = config.clone();
+            let name = config.name.clone();
             let cancel = cancel.clone();
             channel_tasks.spawn(async move {
               (
                 index,
-                run_direct_tcpip_listener(session, &config, cancel, listener, slots, metrics).await,
+                run_direct_listener(session, name, dest, cancel, listener, slots, metrics).await,
               )
             });
           }
@@ -945,6 +983,11 @@ fn set_failed_unless_already(cell: &Arc<StdMutex<ChannelHealth>>, error: &str) {
 
 fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>) -> ChannelStatus {
   let (direction, local, remote) = match &config.params {
+    ChannelTypeParams::Stream {
+      direction,
+      local,
+      remote,
+    } => (*direction, local.to_string(), remote.to_string()),
     ChannelTypeParams::DirectTcpIp {
       listen_host,
       local_port,
@@ -986,7 +1029,7 @@ fn channel_status(config: &ChannelConfig, health: &Arc<StdMutex<ChannelHealth>>)
     hostname: config.hostname.clone(),
     direction,
     mode: match &config.params {
-      ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
+      ChannelTypeParams::Stream { .. } | ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
       ChannelTypeParams::ReverseProxy { mode, .. }
       | ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
     },
@@ -1007,14 +1050,19 @@ fn established_session_outcome(error: AppError) -> Result<()> {
 }
 
 /// Register one remote forward on an already-authenticated shared session.
-async fn register_forwarded_tcpip(
+async fn register_reverse(
   session: &mut client::Handle<ClientHandler>,
   config: &ChannelConfig,
   reverse_routes: &watch::Sender<ReverseRoutes>,
   health: Arc<StdMutex<ChannelHealth>>,
   has_ever_connected: &AtomicBool,
 ) -> Result<()> {
-  let (remote_bind_host, remote_bind_port, target) = match &config.params {
+  let (remote, target) = match &config.params {
+    ChannelTypeParams::Stream {
+      direction: Direction::RemoteToLocal,
+      local,
+      remote,
+    } => (remote.clone(), ReverseTarget::Fixed(local.clone())),
     ChannelTypeParams::ForwardedTcpIp {
       remote_bind_host,
       remote_bind_port,
@@ -1023,10 +1071,9 @@ async fn register_forwarded_tcpip(
       mode,
     } => {
       let target = match mode {
-        ChannelMode::Tcp => ReverseTarget::Tcp {
-          local_host: local_connect_host.clone(),
-          local_port: *local_connect_port,
-        },
+        ChannelMode::Tcp => {
+          ReverseTarget::Fixed(Endpoint::tcp(local_connect_host, *local_connect_port))
+        }
         ChannelMode::HttpGateway => ReverseTarget::HttpGateway(Box::new(
           HttpGateway::new(local_connect_host, *local_connect_port)
             .map_err(AppError::SshChannel)?,
@@ -1038,49 +1085,57 @@ async fn register_forwarded_tcpip(
         }
       };
 
-      (remote_bind_host, remote_bind_port, target)
+      (Endpoint::tcp(remote_bind_host, *remote_bind_port), target)
     }
     ChannelTypeParams::ReverseProxy {
       mode,
       remote_bind_host,
       remote_bind_port,
     } => (
-      remote_bind_host,
-      remote_bind_port,
+      Endpoint::tcp(remote_bind_host, *remote_bind_port),
       ReverseTarget::Proxy(*mode),
     ),
     _ => return Err(AppError::SshChannel("Expected reverse forward".into())),
   };
 
-  info!(
-      channel = %config.name,
-      remote_bind = %format!("{}:{}", remote_bind_host, remote_bind_port),
-      "Requesting remote port forward (tcpip-forward)"
-  );
-
-  let bound_port = session
-    .tcpip_forward(remote_bind_host.as_str(), *remote_bind_port as u32)
-    .await
-    .map_err(|error| map_tcpip_forward_error(error, has_ever_connected.load(Ordering::Relaxed)))?;
+  info!(channel=%config.name,%remote,"Requesting remote forward");
+  let bind = if let Some(path) = remote.unix_path() {
+    session
+      .streamlocal_forward(path)
+      .await
+      .map(|()| ReverseBind::Unix(path.into()))
+  } else {
+    session
+      .tcpip_forward(remote.host.as_str(), u32::from(remote.port))
+      .await
+      .map(|port| {
+        ReverseBind::Tcp(if remote.port == 0 {
+          port
+        } else {
+          remote.port.into()
+        })
+      })
+  }
+  .map_err(|error| {
+    // A stale server-side socket requires operator intervention. Retrying
+    // RequestDenied would also disconnect healthy siblings indefinitely.
+    let retry_denial = remote.unix_path().is_none() && has_ever_connected.load(Ordering::Relaxed);
+    map_forward_error(error, retry_denial)
+  })?;
   has_ever_connected.store(true, Ordering::Relaxed);
 
-  let actual_port = if *remote_bind_port == 0 {
-    bound_port
-  } else {
-    *remote_bind_port as u32
-  };
   let destination = ReverseDestination {
     channel_name: config.name.clone(),
     target,
   };
   let local = destination.local_addr();
   reverse_routes.send_modify(|routes| {
-    routes.insert(actual_port, destination);
+    routes.insert(bind.clone(), destination);
   });
 
   info!(
       channel = %config.name,
-      remote = %format!("{}:{}", remote_bind_host, actual_port),
+      %remote, ?bind,
       local = %local,
       "Remote forward active (incoming connections will be bridged to local)"
   );
@@ -1088,10 +1143,10 @@ async fn register_forwarded_tcpip(
   Ok(())
 }
 
-fn map_tcpip_forward_error(error: russh::Error, has_ever_connected: bool) -> AppError {
-  let message = format!("tcpip-forward failed: {}", error);
+fn map_forward_error(error: russh::Error, retry_denial: bool) -> AppError {
+  let message = format!("remote forward failed: {}", error);
   match error {
-    russh::Error::RequestDenied if has_ever_connected => AppError::SshConnection(message),
+    russh::Error::RequestDenied if retry_denial => AppError::SshConnection(message),
     russh::Error::Disconnect
     | russh::Error::HUP
     | russh::Error::ConnectionTimeout
@@ -1545,60 +1600,35 @@ async fn load_secret_key(key_path: &Path, passphrase: Option<&str>) -> Result<Lo
   .map_err(|e| AppError::SshAuthentication(format!("Task join error: {}", e)))?
 }
 
-async fn bind_direct_tcpip_listener(
-  config: &ChannelConfig,
-  health: &Arc<StdMutex<ChannelHealth>>,
-) -> Result<TcpListener> {
-  let ChannelTypeParams::DirectTcpIp {
-    listen_host,
-    local_port,
-    ..
-  } = &config.params
-  else {
-    return Err(AppError::SshChannel(
-      "bind_direct_tcpip_listener expects DirectTcpIp params".to_string(),
-    ));
-  };
-
-  let listen_addr = format!("{}:{}", listen_host, local_port);
-  let listener = TcpListener::bind(&listen_addr).await.map_err(|e| {
-    AppError::SshChannel(format!(
-      "Failed to bind {}: {}. Try another port or run as admin for port < 1024.",
-      listen_addr, e
-    ))
-  })?;
-
-  info!(
-      channel = %config.name,
-      listen = %listen_addr,
-      "Local listener started, accepting connections"
-  );
-  // Listener bound → ready to relay. Flip before the accept loop so `status`
-  // sees Connected immediately, not only after the first client connects.
-  set_health(health, ChannelHealth::Connected);
-  Ok(listener)
+fn direct_endpoints(params: &ChannelTypeParams) -> Option<(Endpoint, Endpoint)> {
+  match params {
+    ChannelTypeParams::DirectTcpIp {
+      listen_host,
+      local_port,
+      dest_host,
+      dest_port,
+    } => Some((
+      Endpoint::tcp(listen_host, *local_port),
+      Endpoint::tcp(dest_host, *dest_port),
+    )),
+    ChannelTypeParams::Stream {
+      direction: Direction::LocalToRemote,
+      local,
+      remote,
+    } => Some((local.clone(), remote.clone())),
+    _ => None,
+  }
 }
 
-/// Run a bound local TCP listener and forward connections via direct-tcpip channels.
-async fn run_direct_tcpip_listener(
+async fn run_direct_listener(
   session: Arc<client::Handle<ClientHandler>>,
-  config: &ChannelConfig,
+  name: String,
+  dest: Endpoint,
   cancel: CancellationToken,
-  listener: TcpListener,
+  listener: local::Listener,
   slots: Arc<Semaphore>,
   metrics: Metrics,
 ) -> Result<()> {
-  let ChannelTypeParams::DirectTcpIp {
-    dest_host,
-    dest_port,
-    ..
-  } = &config.params
-  else {
-    return Err(AppError::SshChannel(
-      "run_direct_tcpip_listener expects DirectTcpIp params".to_string(),
-    ));
-  };
-
   // Dropping this listener aborts every in-flight open and established relay.
   let mut relays = JoinSet::new();
   loop {
@@ -1618,23 +1648,22 @@ async fn run_direct_tcpip_listener(
         let (stream, peer) = match accepted {
           Ok(pair) => pair,
           Err(error) => {
-            warn!(channel = %config.name, %error, "Accept failed");
+            warn!(channel = %name, %error, "Accept failed");
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
           }
         };
         let Ok(slot) = slots.clone().try_acquire_owned() else {
-          warn!(channel = %config.name, %peer, "SSH session relay limit reached");
+          warn!(channel = %name, %peer, "SSH session relay limit reached");
           continue;
         };
         let session = session.clone();
         let metrics = metrics.clone();
-        let name = config.name.clone();
-        let host = dest_host.clone();
-        let port = *dest_port;
+        let name = name.clone();
+        let dest = dest.clone();
         relays.spawn(async move {
           let _slot = slot;
-          relay_direct(&session, stream, &name, &host, port, &metrics).await
+          relay_direct(&session, stream, &name, &dest, &metrics).await
         });
       }
     }
@@ -1643,13 +1672,21 @@ async fn run_direct_tcpip_listener(
 
 async fn relay_direct(
   session: &client::Handle<ClientHandler>,
-  mut stream: TcpStream,
+  mut stream: local::LocalStream,
   name: &str,
-  host: &str,
-  port: u16,
+  dest: &Endpoint,
   metrics: &Metrics,
 ) -> Result<()> {
-  let open = session.channel_open_direct_tcpip(host, u32::from(port), "127.0.0.1", 0);
+  let open = async {
+    match dest.unix_path() {
+      Some(path) => session.channel_open_direct_streamlocal(path).await,
+      None => {
+        session
+          .channel_open_direct_tcpip(dest.host.as_str(), u32::from(dest.port), "127.0.0.1", 0)
+          .await
+      }
+    }
+  };
   tokio::pin!(open);
   let mut channel = match tokio::time::timeout(OPEN_TIMEOUT, &mut open).await {
     Ok(Ok(channel)) => channel,
@@ -1713,10 +1750,7 @@ mod tests {
 
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      target: ReverseTarget::Tcp {
-        local_host: "localhost".into(),
-        local_port,
-      },
+      target: ReverseTarget::Fixed(Endpoint::tcp("localhost", local_port)),
     };
     let mut stream = destination.connect().await.unwrap();
     stream.write_all(b"ping").await.unwrap();
@@ -1730,10 +1764,7 @@ mod tests {
   fn reverse_destination_brackets_ipv6_local_address() {
     let destination = ReverseDestination {
       channel_name: "internal-api".into(),
-      target: ReverseTarget::Tcp {
-        local_host: "::1".into(),
-        local_port: 443,
-      },
+      target: ReverseTarget::Fixed(Endpoint::tcp("::1", 443)),
     };
 
     assert_eq!(destination.local_addr(), "[::1]:443");
@@ -1898,14 +1929,14 @@ mod tests {
   fn remote_forward_request_denied_retries_only_for_previously_connected_channel() {
     let has_ever_connected = [AtomicBool::new(true), AtomicBool::new(false)];
     assert!(
-      map_tcpip_forward_error(
+      map_forward_error(
         russh::Error::RequestDenied,
         has_ever_connected[0].load(Ordering::Relaxed),
       )
       .is_retryable()
     );
     assert!(
-      !map_tcpip_forward_error(
+      !map_forward_error(
         russh::Error::RequestDenied,
         has_ever_connected[1].load(Ordering::Relaxed),
       )

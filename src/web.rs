@@ -173,6 +173,9 @@ fn escape_html(value: &str) -> String {
 }
 
 fn local_url(endpoint: &str) -> Option<String> {
+  if endpoint.starts_with("unix:/") {
+    return None;
+  }
   let (host, port) = endpoint.rsplit_once(':')?;
   let host = host
     .strip_prefix('[')

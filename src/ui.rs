@@ -258,6 +258,15 @@ pub fn resolved_channel_line(
 ) {
   let endpoint = format!("{}@{}:{}", username, host, port);
   let detail = match params {
+    ChannelTypeParams::Stream {
+      direction,
+      local,
+      remote,
+    } => format!(
+      "{} {local} {} {remote}",
+      direction_short(*direction),
+      direction_arrow(*direction)
+    ),
     ChannelTypeParams::DirectTcpIp {
       listen_host,
       local_port,

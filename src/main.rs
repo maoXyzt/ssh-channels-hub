@@ -697,7 +697,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
             .as_ref()
             .map(ToString::to_string)
             .unwrap_or_else(|| c.mode.label().into()),
-          remote: format!("{}:{}", c.remote.host, c.remote.port),
+          remote: c.remote.to_string(),
           session: None,
           health: service::ChannelHealth::Stopped,
         })
@@ -1060,7 +1060,7 @@ async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
   let mut skipped = 0usize;
 
   for conn in &config.channels {
-    let Some((local_host, local_port)) = conn.local_listen_bind() else {
+    let Some(local) = conn.listener() else {
       println!(
         "  ⏭ {} (remote→local) — skipped, test only covers local listeners",
         conn.name
@@ -1068,15 +1068,27 @@ async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
       skipped += 1;
       continue;
     };
-    let local_host = local_host.as_str();
-    let remote_addr = format!("{}:{}", conn.remote.host, conn.remote.port);
-    let label = format!(
-      "{} ({}:{} → {})",
-      conn.name, local_host, local_port, remote_addr
-    );
-
-    // First check if port is listening
-    match test_port_connection(local_host, local_port).await {
+    let label = format!("{} ({} → {})", conn.name, local, conn.remote);
+    #[cfg(unix)]
+    if let Some(path) = local.unix_path() {
+      if matches!(
+        tokio::time::timeout(
+          Duration::from_secs(2),
+          tokio::net::UnixStream::connect(path)
+        )
+        .await,
+        Ok(Ok(_))
+      ) {
+        ui::success(format!("{label} — local socket accepted a connection"));
+        passed += 1;
+      } else {
+        ui::fail(format!("{label} — local socket unavailable"));
+        failed += 1;
+      }
+      continue;
+    }
+    let listening = test_port_connection(&local.host, local.port).await;
+    match listening {
       Ok(false) => {
         ui::fail(format!("{} — port not listening", label));
         failed += 1;
@@ -1087,7 +1099,7 @@ async fn handle_test(config_path: std::path::PathBuf) -> AnyhowResult<()> {
         failed += 1;
         continue;
       }
-      Ok(true) => match test_tunnel_connection(local_host, local_port).await {
+      Ok(true) => match test_tunnel_connection(&local.host, local.port).await {
         Ok(true) => {
           ui::success(format!("{} — tunnel working", label));
           passed += 1;
