@@ -1084,19 +1084,15 @@ async fn check_channel(
     .context("local socket unavailable")?;
     return Ok("connected channel, local socket accepted a connection");
   }
-  let port = if local.port == 0 {
-    row
-      .listener
-      .as_ref()
-      .map(|l| l.port)
-      .filter(|p| *p != 0)
-      .context("Assigned local port unavailable")?
-  } else {
-    local.port
-  };
+  // Legacy daemons report only the configured endpoint.
+  let bound = row.listener.as_ref().unwrap_or(local);
   anyhow::ensure!(
-    test_port_connection(&local.host, port).await?,
-    "local listener {local} unavailable"
+    bound.unix_path().is_none() && bound.port != 0 && (local.port == 0 || local.port == bound.port),
+    "Invalid or unavailable TCP listener"
+  );
+  anyhow::ensure!(
+    test_port_connection(&bound.host, bound.port).await?,
+    "local listener {bound} unavailable"
   );
   Ok("connected channel, local TCP listener accepted a connection")
 }
@@ -1182,6 +1178,23 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn port_requires_a_unique_connected_tcp_listener() {
+    let mut row = ch("db", ChannelHealth::Connected);
+    row.listener = Some(config::Endpoint::tcp("::1", 1234));
+    let mut snapshot = ServiceStatus {
+      state: ServiceState::Running,
+      channels: vec![row.clone()],
+    };
+    assert_eq!(snapshot.listener_port("db").unwrap(), 1234);
+    assert!(snapshot.listener_port("other").is_err());
+    snapshot.channels.push(row);
+    assert!(snapshot.listener_port("db").is_err());
+    snapshot.channels.pop();
+    snapshot.channels[0].health = ChannelHealth::Stopped;
+    assert!(snapshot.listener_port("db").is_err());
   }
 
   #[test]

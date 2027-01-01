@@ -392,7 +392,11 @@ pub fn print_channel_health_list(channels: &[ChannelStatus]) {
         Direction::RemoteToLocal => &ch.remote,
       };
       if listener.to_string() != *configured {
-        println!("      ↳ Listener: {listener}");
+        if ch.direction == Direction::RemoteToLocal {
+          println!("      ↳ Listener (requested host): {listener}");
+        } else {
+          println!("      ↳ Listener: {listener}");
+        }
       }
     }
     if let Some(session) = &ch.session {

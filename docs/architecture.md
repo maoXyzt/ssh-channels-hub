@@ -93,7 +93,7 @@ Load config.toml
 
 The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately.
 
-Reverse dispatch keys are TCP ports or exact socket paths. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
+Reverse dispatch keys are TCP ports or exact socket paths. The session publishes the routing table after all registrations finish. If the server assigns the same port more than once, every route using that port fails closed. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
 
 Both directions copy data asynchronously in both directions in the default TCP
 mode. A reverse forward in `http-gateway` mode instead passes the SSH stream to

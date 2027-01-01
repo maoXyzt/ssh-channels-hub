@@ -253,6 +253,16 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
     } else {
       "Remote"
     };
+    let host_note = if channel.direction == Direction::RemoteToLocal
+      && channel
+        .listener
+        .as_ref()
+        .is_some_and(|l| l.unix_path().is_none())
+    {
+      " (requested host)"
+    } else {
+      ""
+    };
     let mode_badge = if is_gateway {
       "<span class=\"mode-badge\">HTTP Gateway · TLS</span>"
     } else {
@@ -295,7 +305,7 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
 
     let _ = write!(
       rows,
-      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}</td><td class=\"action\">{}</td></tr>",
+      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}{host_note}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}</td><td class=\"action\">{}</td></tr>",
       escape_html(&channel.name),
       direction_class,
       direction_arrow,

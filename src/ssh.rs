@@ -793,7 +793,7 @@ impl SshManager {
     let (jumps, mut session) = connect_via_chain(route, handler).await?;
     drop(handshake_permit);
 
-    let mut active_reverse_forwards = 0usize;
+    let mut pending = Vec::new();
     for ((config, channel_health), has_ever_connected) in
       configs.iter().zip(&health).zip(has_ever_connected)
     {
@@ -806,18 +806,8 @@ impl SshManager {
             ..
           }
       ) {
-        match register_reverse(
-          &mut session,
-          config,
-          &route_tx,
-          channel_health.clone(),
-          has_ever_connected,
-        )
-        .await
-        {
-          Ok(()) => {
-            active_reverse_forwards += 1;
-          }
+        match register_reverse(&mut session, config, has_ever_connected).await {
+          Ok(route) => pending.push((route, channel_health, has_ever_connected)),
           Err(error) if !error.is_retryable() => {
             error!(channel = %config.name, error = ?error, "Remote forward disabled");
             set_health(
@@ -832,6 +822,9 @@ impl SshManager {
       }
     }
 
+    let routes = finalize_routes(pending);
+    let active_reverse_forwards = routes.len();
+    route_tx.send_replace(routes);
     drop(route_tx);
     let session = Arc::new(session);
     let mut channel_tasks = JoinSet::new();
@@ -1065,10 +1058,8 @@ fn established_session_outcome(error: AppError) -> Result<()> {
 async fn register_reverse(
   session: &mut client::Handle<ClientHandler>,
   config: &ChannelConfig,
-  reverse_routes: &watch::Sender<ReverseRoutes>,
-  health: ChannelCell,
   has_ever_connected: &AtomicBool,
-) -> Result<()> {
+) -> Result<RegisteredRoute> {
   let (remote, target) = match &config.params {
     ChannelTypeParams::Stream {
       direction: Direction::RemoteToLocal,
@@ -1141,33 +1132,51 @@ async fn register_reverse(
       .filter(|p| *p != 0)
       .ok_or_else(|| AppError::SshChannel(format!("Invalid remote listener port: {port}")))?;
   }
-  has_ever_connected.store(true, Ordering::Relaxed);
+  Ok(RegisteredRoute {
+    bind,
+    bound,
+    destination: ReverseDestination {
+      channel_name: config.name.clone(),
+      target,
+    },
+  })
+}
 
-  let destination = ReverseDestination {
-    channel_name: config.name.clone(),
-    target,
-  };
-  let local = destination.local_addr();
-  if !reverse_routes.send_if_modified(|routes| {
-    if routes.contains_key(&bind) {
-      return false;
-    }
-    routes.insert(bind.clone(), destination);
-    true
-  }) {
-    return Err(AppError::SshChannel(format!(
-      "Duplicate reverse listener {bound}"
-    )));
+struct RegisteredRoute {
+  bind: ReverseBind,
+  bound: Endpoint,
+  destination: ReverseDestination,
+}
+
+// Forwarded connections are keyed only by port or path. Publish the complete
+// table at once so even early opens cannot reach an ambiguous destination.
+fn finalize_routes(pending: Vec<(RegisteredRoute, &ChannelCell, &AtomicBool)>) -> ReverseRoutes {
+  let mut counts = HashMap::new();
+  for (route, _, _) in &pending {
+    *counts.entry(route.bind.clone()).or_insert(0usize) += 1;
   }
-
-  info!(
-      channel = %config.name,
-      %remote, ?bind,
-      local = %local,
-      "Remote forward active (incoming connections will be bridged to local)"
-  );
-  publish_listener(&health, bound);
-  Ok(())
+  let mut routes = HashMap::new();
+  for (route, health, connected) in pending {
+    let RegisteredRoute {
+      bind,
+      bound,
+      destination,
+    } = route;
+    if counts[&bind] > 1 {
+      set_health(
+        health,
+        ChannelHealth::Failed {
+          error: format!("Ambiguous reverse listener {bound}"),
+        },
+      );
+      continue;
+    }
+    info!(channel = %destination.channel_name, %bound, local = %destination.local_addr(), "Remote forward active");
+    routes.insert(bind, destination);
+    connected.store(true, Ordering::Relaxed);
+    publish_listener(health, bound);
+  }
+  routes
 }
 
 fn map_forward_error(error: russh::Error, retry_denial: bool) -> AppError {
@@ -1803,6 +1812,42 @@ mod tests {
     assert_eq!(cell.lock().unwrap().listener.as_ref().unwrap().port, 4102);
     set_failed_unless_already(&cell, "failed");
     assert!(cell.lock().unwrap().listener.is_none());
+  }
+
+  #[test]
+  fn ambiguous_ports_never_dispatch_and_siblings_survive() {
+    let cells = [
+      ChannelCell::default(),
+      ChannelCell::default(),
+      ChannelCell::default(),
+    ];
+    let flags = [const { AtomicBool::new(false) }; 3];
+    let routes = finalize_routes(
+      [("localhost", 9001), ("::1", 9001), ("localhost", 9002)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (host, port))| {
+          (
+            RegisteredRoute {
+              bind: ReverseBind::Tcp(port.into()),
+              bound: Endpoint::tcp(host, port),
+              destination: ReverseDestination {
+                channel_name: i.to_string(),
+                target: ReverseTarget::Fixed(Endpoint::tcp("localhost", 80)),
+              },
+            },
+            &cells[i],
+            &flags[i],
+          )
+        })
+        .collect(),
+    );
+    assert_eq!(routes.len(), 1);
+    assert!(routes.contains_key(&ReverseBind::Tcp(9002)));
+    for i in 0..3 {
+      assert_eq!(cells[i].lock().unwrap().listener.is_some(), i == 2);
+      assert_eq!(flags[i].load(Ordering::Relaxed), i == 2);
+    }
   }
 
   #[test]
