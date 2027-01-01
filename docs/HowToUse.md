@@ -51,7 +51,7 @@ This channel works with the default retry policy.
 Default `config.toml` search order:
 
 - Linux/macOS: `./config.toml` -> `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`
-  (or `~/.config/ssh-channels-hub/config.toml` when `XDG_CONFIG_HOME` is unset)
+  (or `~/.config/ssh-channels-hub/config.toml` when `XDG_CONFIG_HOME` is unset or relative)
 - Windows: `./config.toml` -> `%APPDATA%\ssh-channels-hub\config.toml`
 
 Use `--config` to specify another path.
@@ -230,7 +230,7 @@ local     = "8080"
 remote    = "80"
 ```
 
-Open `http://localhost:8080` in a browser.
+Open `http://127.0.0.1:8080` in a browser.
 
 #### 3.3 Access Redis using an SSH password
 
@@ -527,7 +527,7 @@ remote    = "8080"
 
 `config.toml` 默认查找顺序:
 
-- Linux/macOS: `./config.toml` → `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置时使用 `~/.config/ssh-channels-hub/config.toml`)
+- Linux/macOS: `./config.toml` → `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置或为相对路径时使用 `~/.config/ssh-channels-hub/config.toml`)
 - Windows: `./config.toml` → `%APPDATA%\ssh-channels-hub\config.toml`
 
 也可用 `--config` 显式指定。
@@ -690,7 +690,7 @@ local     = "8080"
 remote    = "80"
 ```
 
-浏览器访问 `http://localhost:8080`。
+浏览器访问 `http://127.0.0.1:8080`。
 
 #### 3.3 通过 SSH 密码登录访问 Redis
 

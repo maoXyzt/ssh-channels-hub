@@ -14,8 +14,8 @@ and Web status page settings.
 The first existing file is used:
 
 - Current directory: `./config.toml`
-- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (defaults to
-  `~/.config/ssh-channels-hub/config.toml`)
+- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (uses
+  `~/.config/ssh-channels-hub/config.toml` if the variable is unset or relative)
 - Windows: `%APPDATA%\ssh-channels-hub\config.toml`
 
 When `--config` is provided, only that file is used. The SSH config defaults to
@@ -481,17 +481,18 @@ ssh-channels-hub hosts --format json
 ### 5. Configuration validation
 
 ```bash
-ssh-channels-hub validate --config /path/to/config.toml
+ssh-channels-hub validate /path/to/config.toml
 ```
+
+Pass the path as a positional argument after `validate`. Validation runs offline. A successful result does not prove the SSH server accepts the credentials, that socket paths are available or that the application responds.
 
 Validation checks:
 
 - TOML syntax
 - Every channel alias exists and supplies `HostName` and `User`
 - Each target has `IdentityFile` or `[auth.<alias>].password`
-- `direction` and endpoint formats are valid
-- Every `ProxyJump` alias exists, contains required fields, and has a usable
-  public key
+- Direction, mode, endpoint formats and local listener conflicts, including Unix paths
+- Every `ProxyJump` alias exists, contains required fields and resolves to a key path
 - Explicit jump-host key files exist; missing `known_hosts` records produce a
   warning because runtime verification will reject them
 
@@ -581,7 +582,7 @@ SSH Channels Hub 把 host 信息(`HostName` / `User` / `Port` / `IdentityFile`)�
 按顺序查找，使用第一个存在的文件:
 
 - 当前目录: `./config.toml`
-- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置时默认为 `~/.config/ssh-channels-hub/config.toml`)
+- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置或为相对路径时默认为 `~/.config/ssh-channels-hub/config.toml`)
 - Windows: `%APPDATA%\ssh-channels-hub\config.toml`
 
 `--config` 指定时仅使用该文件，不再查找默认路径。
@@ -658,7 +659,7 @@ strict = false
 |---|---|
 | `"3306"` | `127.0.0.1:3306` |
 | `"127.0.0.1:3306"` | `127.0.0.1:3306` |
-| `"0.0.0.0:8080"` | `0.0.0.0:8080`(本侧多网卡；远端配合服务器 `GatewayPorts` 时全网可达) |
+| `"0.0.0.0:8080"` | 监听这一侧所有 IPv4 接口。远端绑定还受 `GatewayPorts` 和防火墙限制。 |
 | `"db.internal:5432"` | `db.internal:5432`(主机名) |
 | `"unix:/run/app.sock"` | 对应一侧的 Unix 流套接字 |
 | `"[::1]:3306"` | `::1:3306`(IPv6 用方括号) |
@@ -772,7 +773,7 @@ Hub 直接解析指定的文件。把 `Host *` 默认配置放在需要继承的
 
 - 值必须是已经在 `~/.ssh/config` 里定义为 `Host <alias>` 的别名，可以用逗号串成多跳(`ProxyJump alpha,beta`)。原始的 `user@host:port` 形式会被拒绝，提示用户先把跳板写成一个 `Host` 块。
 - 跳板仅支持 **publickey 认证**。密钥按 ssh 命令的惯例查找:跳板别名显式 `IdentityFile` > `Host *` 全局 `IdentityFile` > 默认路径(`~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` / `id_dsa`)。默认路径只在刚好找到一个 key 时自动使用；如果找到多个默认 key，工具会要求你在跳板 `Host` 上显式写 `IdentityFile`，避免选错 key。
-- 跳板的 IdentityFile **不能被 passphrase 加密**(守护进程没法交互输入)。如果是加密的 key，请解密或换一把未加密的 key。
+- 跳板的 IdentityFile **不能被 passphrase 加密**(守护进程没法交互输入)。如需配置，请使用符合组织策略的专用无口令密钥。
 - 目标主机和跳板都会**严格校验** `~/.ssh/known_hosts`:未记录的主机会被拒绝(不做 TOFU 自动追加)。首次通过 OpenSSH 登录每台主机时，先向管理员核对指纹，再接受密钥。
 - 跳板别名自己的 `ProxyJump` 设置**不会递归生效**:本工具只读取 channel 目标 host 自身的 `ProxyJump` 链，不再深入。如果你的跳板别名也写了 `ProxyJump`，本工具会忽略，直接把它当成最终一跳。如有真的多级跳板需求，请在目标 host 的 `ProxyJump` 里把所有跳板按顺序逗号列出。
 
@@ -1004,8 +1005,10 @@ ssh-channels-hub hosts --format json
 ### 5. 配置验证
 
 ```bash
-ssh-channels-hub validate --config /path/to/config.toml
+ssh-channels-hub validate /path/to/config.toml
 ```
+
+把配置路径作为位置参数放在 `validate` 后。验证在本机离线进行，成功只代表配置检查通过。SSH 登录、套接字路径是否空闲和应用响应还需启动后验证。
 
 会做的检查:
 
@@ -1014,8 +1017,8 @@ ssh-channels-hub validate --config /path/to/config.toml
 - 该 alias 有 `HostName` 和 `User`
 - 该 alias 有 `IdentityFile` 或 `[auth.<alias>].password` 二选一
 - `direction` 取值合法
-- `local` / `remote` 是合法的 `port`、`host:port` 或 HTTP/HTTPS URL
-- 如果 channel 走 `ProxyJump`:每一跳的别名都已定义、有 `User` 和 `HostName`、有可用的 publickey(显式 `IdentityFile`、`Host *` 全局，或唯一一个 `~/.ssh/id_*` 默认 key)
+- 检查转发模式、端点格式和本地监听冲突，包括固定转发的 Unix Socket 路径
+- 如果 channel 走 `ProxyJump`:每一跳的别名都已定义、有 `User` 和 `HostName`、能解析出密钥路径(显式 `IdentityFile`、`Host *` 全局，或唯一一个 `~/.ssh/id_*` 默认 key)
 - 如果有 `ProxyJump`，还会做两项环境前置检查:
   - **失败**:跳板的 `IdentityFile` 文件确实不存在(键路径已解析但落不到磁盘)
   - **警告**:跳板主机在 `~/.ssh/known_hosts` 中没有对应记录(运行时会被严格校验拒绝)

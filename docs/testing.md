@@ -81,8 +81,7 @@ the request URL. Do not use `http://` for an HTTPS destination in the default
 TCP mode: the daemon passes TCP through unchanged and does not convert between
 HTTP and HTTPS.
 
-For a channel with `mode = "http-gateway"`, use the loopback HTTP URL instead;
-the daemon supplies the upstream Host, SNI, and HTTPS certificate verification:
+To try [HTTP gateway mode](../examples/http-gateway.toml), stop the previous instance. In the same channel set `mode = "http-gateway"` and `remote = "127.0.0.1:5443"`. Keep the HTTPS upstream in `local`. Validate and start the edited configuration on the hub machine. On the SSH server, use HTTP on port 5443. The hub handles the upstream Host, SNI and certificate verification.
 
 ```bash
 curl --noproxy '*' -v 'http://127.0.0.1:5443/v1/models'
@@ -189,8 +188,7 @@ curl --noproxy '*' --connect-to 'api.internal.example:443:127.0.0.1:18443' \
 curl 实际连接的位置，不改变请求 URL。默认 TCP 模式下，目标是 HTTPS 服务时
 不要使用 `http://`：daemon 只透传 TCP，不会在 HTTP 和 HTTPS 之间转换协议。
 
-对于 `mode = "http-gateway"` 的 channel，远端改用 loopback HTTP URL；daemon
-负责上游 Host、SNI 和 HTTPS 证书校验：
+切换到 [HTTP 网关模式](../examples/http-gateway.toml)时，先停止原实例。将上述通道改为 `mode = "http-gateway"` 和 `remote = "127.0.0.1:5443"`，保留 `local` 的 HTTPS 上游。在本机重新验证并启动配置。随后在远端通过 HTTP 访问 5443 端口，Hub 负责上游 Host、SNI 和证书校验。
 
 ```bash
 curl --noproxy '*' -v 'http://127.0.0.1:5443/v1/models'

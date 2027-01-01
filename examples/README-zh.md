@@ -123,6 +123,7 @@ curl --noproxy '' -x http://127.0.0.1:8080 https://example.com
   export http_proxy=http://127.0.0.1:7890
   export https_proxy="$http_proxy"
   export ALL_PROXY=socks5h://127.0.0.1:7890
+  unset no_proxy
   export NO_PROXY=localhost,127.0.0.1,::1
   curl https://example.com
   curl --noproxy '' -x "$ALL_PROXY" https://example.com
@@ -152,6 +153,7 @@ git -c http.proxy=socks5h://127.0.0.1:1080 ls-remote https://github.com/rust-lan
 
 ```sh
 (
+  unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy no_proxy NO_PROXY
   export ALL_PROXY=socks5h://127.0.0.1:1080
   curl https://example.com
 )
@@ -208,7 +210,7 @@ Host private-server
 
 `LAN → 192.168.1.10:18080 → SSH → my-server:80`
 
-在 `lan-sharing.toml` 和验证命令中替换本机局域网 IP。先用防火墙限制来源，再从可信设备执行 `curl http://192.168.1.10:18080`。局域网设备到本机这一段 HTTP 流量没有 SSH 加密。
+在 `lan-sharing.toml` 和验证命令中替换本机局域网 IP。先用防火墙限制来源，再从可信设备执行 `curl --noproxy '*' http://192.168.1.10:18080`。局域网设备到本机这一段 HTTP 流量没有 SSH 加密。
 
 ## 7. 管理多个隧道
 

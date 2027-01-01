@@ -123,6 +123,7 @@ To accept SOCKS5 on the same port, run `ssh-channels-hub start -c examples/rever
   export http_proxy=http://127.0.0.1:7890
   export https_proxy="$http_proxy"
   export ALL_PROXY=socks5h://127.0.0.1:7890
+  unset no_proxy
   export NO_PROXY=localhost,127.0.0.1,::1
   curl https://example.com
   curl --noproxy '' -x "$ALL_PROXY" https://example.com
@@ -152,6 +153,7 @@ For server applications that honor `ALL_PROXY`, use a subshell to limit the sett
 
 ```sh
 (
+  unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy no_proxy NO_PROXY
   export ALL_PROXY=socks5h://127.0.0.1:1080
   curl https://example.com
 )
@@ -208,7 +210,7 @@ Host private-server
 
 `LAN → 192.168.1.10:18080 → SSH → my-server:80`
 
-Replace the local LAN IP in `lan-sharing.toml` and the check command. Restrict access with a firewall first, then run `curl http://192.168.1.10:18080` on a trusted device. SSH does not encrypt HTTP between the LAN device and your machine.
+Replace the local LAN IP in `lan-sharing.toml` and the check command. Restrict access with a firewall first, then run `curl --noproxy '*' http://192.168.1.10:18080` on a trusted device. SSH does not encrypt HTTP between the LAN device and your machine.
 
 ## 7. Manage multiple tunnels
 

@@ -111,12 +111,12 @@ ssh-channels-hub start -c config.toml
 | 平台 | 路径 |
 |---|---|
 | 当前目录（始终优先） | `./config.toml` |
-| Linux / macOS | `~/.config/ssh-channels-hub/config.toml` |
+| Linux / macOS | `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`，变量未设置或非绝对路径时回退到 `~/.config/ssh-channels-hub/config.toml` |
 | Windows | `%APPDATA%\ssh-channels-hub\config.toml` |
 
 也可以用 `--config /path/to/file` 显式指定。
 
-### Channel schema
+### 通道字段
 
 ```text
 [[channels]]

@@ -1,4 +1,12 @@
-use ssh_channels_hub::config::{AppConfig, ChannelMode, ChannelTypeParams::*, Direction};
+use ssh_channels_hub::config::{
+  AppConfig, ChannelConfig, ChannelMode, ChannelTypeParams::*, Direction,
+};
+
+fn resolve_example(config: &mut AppConfig) -> ssh_channels_hub::error::Result<Vec<ChannelConfig>> {
+  config.ssh_config = Some("tests/examples_ssh_config".into());
+  config.validate_local_listeners()?;
+  config.build_channels()
+}
 
 #[test]
 fn standalone_examples_resolve_with_fixture_hosts() {
@@ -20,11 +28,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       continue;
     }
     let mut config = AppConfig::from_file(&path).unwrap_or_else(|err| panic!("{path:?}: {err}"));
-    config.ssh_config = Some("tests/examples_ssh_config".into());
-    config.validate_local_listeners().unwrap();
-    let channels = config
-      .build_channels()
-      .unwrap_or_else(|err| panic!("{path:?}: {err}"));
+    let channels = resolve_example(&mut config).unwrap_or_else(|err| panic!("{path:?}: {err}"));
     let types = channels
       .iter()
       .map(|channel| match channel.params {
@@ -93,12 +97,12 @@ fn standalone_examples_resolve_with_fixture_hosts() {
 #[test]
 fn annotated_config_resolves_with_fixture_hosts() {
   let mut config = AppConfig::from_file("config.example.toml").unwrap();
-  config.ssh_config = Some("tests/examples_ssh_config".into());
-  config.validate_local_listeners().unwrap();
-  let channels = config.build_channels().unwrap();
+  let channels = resolve_example(&mut config).unwrap();
   assert_eq!(channels.len(), 2);
   for channel in channels {
-    assert!(matches!(channel.params,DirectTcpIp{listen_host,..} if listen_host=="127.0.0.1"));
+    assert!(
+      matches!(channel.params, DirectTcpIp { listen_host, .. } if listen_host == "127.0.0.1")
+    );
   }
 }
 
@@ -124,11 +128,7 @@ fn guide_toml_blocks_parse_and_resolve() {
         continue;
       }
       channel_blocks += 1;
-      config.ssh_config = Some("tests/examples_ssh_config".into());
-      config
-        .validate_local_listeners()
-        .unwrap_or_else(|error| panic!("{path}:{line}: {error}"));
-      let resolved = config.build_channels();
+      let resolved = resolve_example(&mut config);
       #[cfg(not(unix))]
       if config
         .channels
@@ -146,5 +146,39 @@ fn guide_toml_blocks_parse_and_resolve() {
       resolved.unwrap_or_else(|error| panic!("{path}:{line}: {error}"));
     }
     assert!(channel_blocks > 0, "No channel examples in {path}");
+  }
+}
+
+#[test]
+fn standalone_guide_commands_match_the_cli() {
+  use clap::{Parser, error::ErrorKind};
+  use ssh_channels_hub::cli::Cli;
+
+  for path in [
+    "README.md",
+    "README-zh.md",
+    "examples/README.md",
+    "examples/README-zh.md",
+    "docs/HowToUse.md",
+    "docs/configuration.md",
+    "docs/testing.md",
+    "docs/troubleshooting.md",
+  ] {
+    let contents = std::fs::read_to_string(path).unwrap();
+    // The standalone hub commands use literal arguments without shell quoting.
+    for (index, line) in contents.lines().enumerate() {
+      if !line.starts_with("ssh-channels-hub ") {
+        continue;
+      }
+      let command = line.split('#').next().unwrap();
+      if let Err(error) = Cli::try_parse_from(command.split_whitespace()) {
+        assert_eq!(
+          error.kind(),
+          ErrorKind::DisplayHelp,
+          "{path}:{}: {error}",
+          index + 1
+        );
+      }
+    }
   }
 }

@@ -113,7 +113,7 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 | Platform                               | Path                                                                         |
 | -------------------------------------- | ---------------------------------------------------------------------------- |
 | Current directory (always tried first) | `./config.toml`                                                              |
-| Linux / macOS                          | `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (`~/.config/...` when unset) |
+| Linux / macOS                          | `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (`~/.config/...` when unset or relative) |
 | Windows                                | `%APPDATA%\ssh-channels-hub\config.toml`                                     |
 
 
