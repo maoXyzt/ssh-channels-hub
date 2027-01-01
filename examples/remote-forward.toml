@@ -9,7 +9,7 @@
 # Server: curl --noproxy '*' http://127.0.0.1:18080
 
 # Use remote = "127.0.0.1:0" to request a port from the server.
-# On the client run ssh-channels-hub port NAME with the channel name.
+# On the client run ssh-channels-hub -c examples/remote-forward.toml port dev-site.
 [[channels]]
 name      = "dev-site"
 hostname  = "my-server"
