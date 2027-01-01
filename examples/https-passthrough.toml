@@ -7,7 +7,7 @@
 #   ssh -NT -R 127.0.0.1:18443:api.internal.example:443 my-server
 #
 # Start locally: ssh-channels-hub start -c examples/https-passthrough.toml
-# Server: curl --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
+# Server: curl --noproxy '*' --connect-to api.internal.example:443:127.0.0.1:18443 https://api.internal.example/health
 
 [[channels]]
 name      = "internal-api"

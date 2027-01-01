@@ -2,9 +2,9 @@
 # Replace my-server with your SSH alias. No authentication. Use a trusted
 # server and check that sshd does not force wildcard binds with GatewayPorts yes.
 # On the server:
-#   curl -x http://127.0.0.1:7890 http://example.com
-#   curl -x http://127.0.0.1:7890 https://example.com
-#   curl -x socks5h://127.0.0.1:7890 https://example.com
+#   curl --noproxy '' -x http://127.0.0.1:7890 http://example.com
+#   curl --noproxy '' -x http://127.0.0.1:7890 https://example.com
+#   curl --noproxy '' -x socks5h://127.0.0.1:7890 https://example.com
 
 [[channels]]
 name      = "reverse-mixed"

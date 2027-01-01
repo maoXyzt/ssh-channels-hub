@@ -14,8 +14,8 @@ and Web status page settings.
 The first existing file is used:
 
 - Current directory: `./config.toml`
-- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (defaults to
-  `~/.config/ssh-channels-hub/config.toml`)
+- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml` (uses
+  `~/.config/ssh-channels-hub/config.toml` if the variable is unset or relative)
 - Windows: `%APPDATA%\ssh-channels-hub\config.toml`
 
 When `--config` is provided, only that file is used. The SSH config defaults to
@@ -38,7 +38,7 @@ remote    = "3306"
 
 # Optional password or passphrase for an alias
 [auth.my-server]
-passphrase = "key-passphrase"
+# passphrase = "key-passphrase"
 
 [reconnection]
 max_retries = 0
@@ -78,12 +78,14 @@ strict = false
 The meanings are fixed: `local` always means this machine and `remote` always
 means the SSH-server side. `direction` determines which endpoint listens:
 
-- `local->remote`: this machine listens on `local`; each connection opens a TCP
-  connection to `remote` from the server.
+- `local->remote`: this machine listens on `local`; the server connects to the TCP or Unix
+  destination specified by `remote`.
 - `remote->local`: the server listens on `remote`. This machine connects to the
   configured `local` address or the destination requested by the proxy client.
 
 When migrating an existing SOCKS5 channel, replace `local = "socks5"` with `mode = "socks5"`. If the channel already has `mode = "tcp"`, edit that line and remove `local`. Keep `remote` unchanged.
+
+Use `unix:/absolute/path` only with the default `tcp` mode. In proxy modes omit `local` entirely. For `http-gateway` use a TCP loopback listener and a TLS upstream.
 
 Both endpoints accept these forms:
 
@@ -93,6 +95,7 @@ Both endpoints accept these forms:
 | `"127.0.0.1:3306"` | `127.0.0.1:3306` |
 | `"0.0.0.0:8080"` | Every interface on that side; remote use also requires `GatewayPorts` |
 | `"db.internal:5432"` | Hostname and port |
+| `"unix:/run/app.sock"` | Unix stream socket on the specified side |
 | `"[::1]:3306"` | IPv6 loopback and port |
 | `"http://api.internal/v1"` | `api.internal:80` |
 | `"https://api.internal:8443/v1"` | `api.internal:8443` |
@@ -181,6 +184,8 @@ Unknown fields are rejected instead of silently ignored.
 
 #### 3.3 `[auth.<alias>]`
 
+Use `[auth."db.example"]` for a literal alias containing a dot. Credentials are plaintext. Limit access to the file and keep it out of version control.
+
 Use this table only when SSH config cannot complete authentication:
 
 - The host uses a password and has no `IdentityFile`.
@@ -196,6 +201,8 @@ The table key is the SSH config alias. Hosts that need no override require no
 
 #### 3.4 Where host information comes from
 
+The hub parses the selected file directly. Place `Host *` defaults before aliases that need them. Use explicit aliases in that file. Do not rely on `Include`, `Match`, host pattern expansion or an SSH agent. Use `hosts --ssh-config FILE` to see what the parser found.
+
 The following directives are read from `~/.ssh/config`; other directives are
 ignored:
 
@@ -206,11 +213,8 @@ ignored:
 | `User` | Required SSH username |
 | `Port` | Optional; default: 22 |
 | `IdentityFile` | Optional key; without one, configure `[auth.<alias>].password` |
-| `Host *` | Supplies inherited defaults |
+| `Host *` | Supplies defaults to subsequent blocks |
 | `ProxyJump` | Optional; values must refer to `Host` aliases |
-
-`ControlMaster`, `Include`, `Match`, and similar OpenSSH features are not
-supported.
 
 **Limited `ProxyCommand` compatibility:** The tool accepts only
 `ProxyCommand ssh <alias> -W %h:%p` and `ssh -W %h:%p <alias>`, treating them as
@@ -228,8 +232,7 @@ Explicit `ProxyJump` takes precedence over `ProxyCommand`.
 - A jump-host `IdentityFile` cannot be passphrase-protected because the daemon
   cannot prompt interactively.
 - Targets and jump hosts are strictly checked against `~/.ssh/known_hosts`.
-  Unknown keys are rejected; record verified keys with `ssh-keyscan` or a
-  manual OpenSSH connection.
+  For a new host, compare its fingerprint with a trusted source before accepting the key in OpenSSH.
 - A jump alias's own `ProxyJump` is not followed recursively. Put the complete
   ordered chain on the channel target.
 
@@ -239,9 +242,9 @@ Explicit `ProxyJump` takes precedence over `ProxyCommand`.
 |---|---|---|---|
 | `max_retries` | u32 | 0 | Maximum retries per cycle; 0 means no count limit |
 | `max_total_delay_secs` | u64 | omitted | Per-cycle sleep budget in seconds, including jitter |
-| `initial_delay_secs` | u64 | 1 | Delay before the first retry |
-| `max_delay_secs` | u64 | 30 | Maximum delay between retries |
-| `use_exponential_backoff` | bool | true | Exponential backoff or fixed interval |
+| `initial_delay_secs` | u64 | 1 | Initial base delay, at least 1 second |
+| `max_delay_secs` | u64 | 30 | Cap on exponential base delay before jitter, at least the initial delay |
+| `use_exponential_backoff` | bool | true | Exponential or fixed base delay, both with jitter |
 
 Optional `max_total_delay_secs` limits scheduled retry sleeps per cycle, including jitter. Connection time and outer recovery delays are excluded. Omit it for no time limit. Zero allows only the initial attempt in each cycle. If the next delay would exceed the budget, recovery moves to the outer backoff even when `max_retries = 0`.
 
@@ -260,7 +263,7 @@ the process to avoid reconnection storms.
 
 The status page listens only on `127.0.0.1`, and startup prints its final URL.
 It shows channel directions, endpoints, health, and host-key remediation
-commands. **Open local** always uses the `local` endpoint.
+commands. **Open local** uses HTTP for TCP addresses. Gateways use **Open upstream** with HTTPS. Local sockets and dynamic proxies have no browser action.
 
 Channel listeners take priority: duplicate or overlapping `local->remote` binds
 are rejected before SSH startup. Web uses the first port not conflicting with
@@ -336,24 +339,25 @@ passphrase = "key-passphrase"
 
 #### 4.4 Expose a local port to the server (`remote->local` / `ssh -R`)
 
+Both alternatives use the key-authenticated alias from section 4.1.
+
 ```toml
 [[channels]]
 name      = "expose-local-web"
-hostname  = "jumpbox"
+hostname  = "prod-db"
 direction = "remote->local"
 remote    = "8022"           # server listens on 127.0.0.1:8022
 local     = "80"             # forwards to local 127.0.0.1:80
 ```
 
-To listen on server address `0.0.0.0:8022`, set that value in `remote` and
-enable `GatewayPorts yes` or `clientspecified` in the server's `sshd_config`.
+Keep the loopback bind for server-only access. For a specific LAN interface, use `GatewayPorts clientspecified` with an explicit address and restrict inbound clients. [GatewayPorts yes](https://man.openbsd.org/sshd_config.5#GatewayPorts) forces wildcard binds even when a loopback address is requested.
 
 To expose an internal HTTPS service that only this machine can resolve and reach:
 
 ```toml
 [[channels]]
 name      = "internal-api"
-hostname  = "jumpbox"
+hostname  = "prod-db"
 direction = "remote->local"
 remote    = "18443"
 local     = "https://api.internal.example/v1"
@@ -364,14 +368,16 @@ Each connection to the server's `127.0.0.1:18443` makes this machine resolve
 added to client requests: clients must include it in their request URLs. The
 daemon forwards only client-sent bytes, passing the TLS stream through unchanged.
 
-#### 4.5 Listen on every local interface
+#### 4.5 Share a local listener on a trusted LAN
+
+Replace the IP with your LAN address. Restrict inbound traffic to trusted devices. The application still needs its own authentication.
 
 ```toml
 [[channels]]
 name      = "shared-db"
 hostname  = "prod-db"
 direction = "local->remote"
-local     = "0.0.0.0:3306"
+local     = "192.168.1.10:13306"
 remote    = "3306"
 ```
 
@@ -436,18 +442,19 @@ remote    = "3306"
 Result: local `127.0.0.1:3306` <-> `bastion` <-> `10.0.5.20:3306`. For multiple
 jumps, use an outer-to-inner list such as `ProxyJump dmz-jump,inner-jump`.
 
-Record verified target and jump-host keys before starting:
+Check each fingerprint independently before accepting the key. Log out after each connection.
 
 ```bash
-ssh-keyscan -p 22 bastion.example.com >> ~/.ssh/known_hosts
-# Or let OpenSSH verify and record it
 ssh bastion
+ssh inner-db
 ```
 
 #### 4.8 Generate a scaffold
 
+Pick a new output filename. Generation overwrites its output. If you use `--ssh-config FILE` for generation, set top-level `ssh_config` in the resulting TOML to use that file at runtime.
+
 ```bash
-ssh-channels-hub generate -o config.toml
+ssh-channels-hub generate -o draft.toml
 ```
 
 The command scans SSH config and emits commented `[[channels]]` templates. It
@@ -474,17 +481,18 @@ ssh-channels-hub hosts --format json
 ### 5. Configuration validation
 
 ```bash
-ssh-channels-hub validate --config /path/to/config.toml
+ssh-channels-hub validate /path/to/config.toml
 ```
+
+Pass the path as a positional argument after `validate`. Validation runs offline. A successful result does not prove the SSH server accepts the credentials, that socket paths are available or that the application responds.
 
 Validation checks:
 
 - TOML syntax
 - Every channel alias exists and supplies `HostName` and `User`
 - Each target has `IdentityFile` or `[auth.<alias>].password`
-- `direction` and endpoint formats are valid
-- Every `ProxyJump` alias exists, contains required fields, and has a usable
-  public key
+- Direction, mode, endpoint formats and local listener conflicts, including Unix paths
+- Every `ProxyJump` alias exists, contains required fields and resolves to a key path
 - Explicit jump-host key files exist; missing `known_hosts` records produce a
   warning because runtime verification will reject them
 
@@ -533,8 +541,7 @@ Use an unencrypted jump-host key. Target hosts may use
 
 #### `SSH target key is not trusted; refusing`
 
-Verify the fingerprint, then run the `ssh-keyscan` command shown by the CLI or
-Web page.
+See [host key verification](troubleshooting.md#missing-host-key) for a first connection.
 
 #### `SSH target host key changed; refusing`
 
@@ -543,8 +550,7 @@ such as `ssh-keygen -R`, and record the new key.
 
 #### `ProxyJump host not in known_hosts; refusing`
 
-Verify the fingerprint, then run the displayed `ssh-keyscan` command or connect
-once with OpenSSH.
+Verify the jump host separately as described in [host key verification](troubleshooting.md#missing-host-key).
 
 #### `ProxyJump host key changed since last contact`
 
@@ -576,7 +582,7 @@ SSH Channels Hub 把 host 信息(`HostName` / `User` / `Port` / `IdentityFile`)�
 按顺序查找，使用第一个存在的文件:
 
 - 当前目录: `./config.toml`
-- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置时默认为 `~/.config/ssh-channels-hub/config.toml`)
+- Linux/macOS: `$XDG_CONFIG_HOME/ssh-channels-hub/config.toml`(未设置或为相对路径时默认为 `~/.config/ssh-channels-hub/config.toml`)
 - Windows: `%APPDATA%\ssh-channels-hub\config.toml`
 
 `--config` 指定时仅使用该文件，不再查找默认路径。
@@ -599,7 +605,7 @@ remote    = "3306"                # 远端这一侧的地址
 
 # 可选:为某个 alias 提供密码 / passphrase(SSH config 存不了)
 [auth.my-server]
-passphrase = "key-passphrase"
+# passphrase = "key-passphrase"
 
 # 重连策略
 [reconnection]
@@ -640,10 +646,12 @@ strict = false
 
 **字段语义恒定**:`local` 永远表示本机这一侧、`remote` 永远表示 SSH 服务器这一侧 —— 与 `direction` 无关。变动的只是「谁监听 / 谁连接」:
 
-- `direction = "local->remote"`:本机监听 `local`，新连接通过隧道在服务器端打开到 `remote` 的 TCP。流量方向 `本机 local → 服务器 → 远端 remote`。
+- `direction = "local->remote"`:本机监听 `local`，新连接通过隧道在服务器端连接到 `remote` 指定的 TCP 或 Unix Socket 目标。流量方向 `本机 local → 服务器 → 远端 remote`。
 - `direction = "remote->local"`:服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
 
 迁移已有 SOCKS5 通道时，将 `local = "socks5"` 替换为 `mode = "socks5"`。如果已有 `mode = "tcp"`，直接修改该行并删除 `local`，保留原来的 `remote`。
+
+`unix:/绝对路径` 只适用于默认 `tcp` 模式。代理模式必须省略 `local`。`http-gateway` 使用 TCP 回环监听和 TLS 上游。
 
 **Endpoint 格式**(`local` / `remote` 都按这个解析):
 
@@ -651,8 +659,9 @@ strict = false
 |---|---|
 | `"3306"` | `127.0.0.1:3306` |
 | `"127.0.0.1:3306"` | `127.0.0.1:3306` |
-| `"0.0.0.0:8080"` | `0.0.0.0:8080`(本侧多网卡；远端配合服务器 `GatewayPorts` 时全网可达) |
+| `"0.0.0.0:8080"` | 监听这一侧所有 IPv4 接口。远端绑定还受 `GatewayPorts` 和防火墙限制。 |
 | `"db.internal:5432"` | `db.internal:5432`(主机名) |
+| `"unix:/run/app.sock"` | 对应一侧的 Unix 流套接字 |
 | `"[::1]:3306"` | `::1:3306`(IPv6 用方括号) |
 | `"http://api.internal/v1"` | `api.internal:80` |
 | `"https://api.internal:8443/v1"` | `api.internal:8443` |
@@ -726,6 +735,8 @@ header，并设置上游 Host。WebSocket 升级仅接受 HTTP/1.1，升级后�
 
 #### 3.3 `[auth.<alias>]`
 
+别名含点号时请加引号，如 `[auth."db.example"]`。凭证以明文保存，请限制文件权限并避免提交到版本库。
+
 仅在 SSH config 本身无法完成认证时填:
 
 - host 是密码登录(SSH config 没有 `IdentityFile`)
@@ -740,6 +751,8 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 
 #### 3.4 host info 从哪里来
 
+Hub 直接解析指定的文件。把 `Host *` 默认配置放在需要继承的别名前。请在该文件内显式定义别名，不要依赖 `Include`、`Match`、主机模式展开或 SSH agent。运行 `hosts --ssh-config FILE` 核对解析结果。
+
 完全从 `~/.ssh/config` 读。这里只列本工具用到的字段(其它 SSH directives 一律忽略):
 
 | SSH directive | 工具如何用 |
@@ -749,7 +762,7 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 | `User` | 必需。SSH 用户名 |
 | `Port` | 可选，默认 22 |
 | `IdentityFile` | 可选。有则走密钥认证；没有则必须配 `[auth.<alias>].password` |
-| `Host *` | 通配的默认值会被继承到其它 Host |
+| `Host *` | 后续 Host 块可继承通配默认值 |
 | `ProxyJump` | 可选。仅支持「指向 Host 别名」的写法，详见下文「ProxyJump 限制」 |
 
 **不支持**(SSH 客户端有，工具没有):`ControlMaster` / `Include` / `Match` 等。
@@ -760,8 +773,8 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 
 - 值必须是已经在 `~/.ssh/config` 里定义为 `Host <alias>` 的别名，可以用逗号串成多跳(`ProxyJump alpha,beta`)。原始的 `user@host:port` 形式会被拒绝，提示用户先把跳板写成一个 `Host` 块。
 - 跳板仅支持 **publickey 认证**。密钥按 ssh 命令的惯例查找:跳板别名显式 `IdentityFile` > `Host *` 全局 `IdentityFile` > 默认路径(`~/.ssh/id_ed25519` / `id_ecdsa` / `id_rsa` / `id_dsa`)。默认路径只在刚好找到一个 key 时自动使用；如果找到多个默认 key，工具会要求你在跳板 `Host` 上显式写 `IdentityFile`，避免选错 key。
-- 跳板的 IdentityFile **不能被 passphrase 加密**(守护进程没法交互输入)。如果是加密的 key，请解密或换一把未加密的 key。
-- 目标主机和跳板都会**严格校验** `~/.ssh/known_hosts`:未记录的主机会被拒绝(不做 TOFU 自动追加)。第一次使用前先 `ssh-keyscan` 写入，或手动 `ssh <alias>` 一次让 OpenSSH 帮你写。
+- 跳板的 IdentityFile **不能被 passphrase 加密**(守护进程没法交互输入)。如需配置，请使用符合组织策略的专用无口令密钥。
+- 目标主机和跳板都会**严格校验** `~/.ssh/known_hosts`:未记录的主机会被拒绝(不做 TOFU 自动追加)。首次通过 OpenSSH 登录每台主机时，先向管理员核对指纹，再接受密钥。
 - 跳板别名自己的 `ProxyJump` 设置**不会递归生效**:本工具只读取 channel 目标 host 自身的 `ProxyJump` 链，不再深入。如果你的跳板别名也写了 `ProxyJump`，本工具会忽略，直接把它当成最终一跳。如有真的多级跳板需求，请在目标 host 的 `ProxyJump` 里把所有跳板按顺序逗号列出。
 
 #### 3.5 `[reconnection]`
@@ -770,9 +783,9 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 |---|---|---|---|
 | `max_retries` | u32 | 0 | 每轮最大重试次数，0 = 不限次数 |
 | `max_total_delay_secs` | u64 | 未设置 | 每轮累计等待秒数，包含抖动 |
-| `initial_delay_secs` | u64 | 1 | 第一次重试前的延迟 |
-| `max_delay_secs` | u64 | 30 | 重试之间的最大延迟 |
-| `use_exponential_backoff` | bool | true | 指数退避(true) / 固定间隔(false) |
+| `initial_delay_secs` | u64 | 1 | 首次重试的基础延迟，至少 1 秒 |
+| `max_delay_secs` | u64 | 30 | 指数退避的基础延迟上限，至少为初始延迟，另加抖动 |
+| `use_exponential_backoff` | bool | true | 指数退避或固定基础延迟，两者都加抖动 |
 
 可选的 `max_total_delay_secs` 限制每轮累计重试等待时间，包含抖动，不含建连时间和外层退避。省略时不限制时间，设为 0 时每轮只尝试初次连接。即使 `max_retries = 0`，下一次等待将超出预算时也会进入外层退避。
 
@@ -789,7 +802,7 @@ key 是 SSH config 里的 alias 字符串。**没有覆盖需求的 host 不需�
 状态页只监听 `127.0.0.1`。启动时 CLI 会打印最终 URL；若首选端口被占用且
 `strict = false`，打印的是实际顺延后绑定的端口。要关闭页面，必须显式设置
 `enabled = false`。页面展示每条 channel 的方向、local / remote 端点和实时健康
-状态；两种方向的 **Open local** 链接都基于 `local` 地址生成。
+状态。**Open local** 为 TCP 地址生成 HTTP 链接。网关使用 HTTPS 的 **Open upstream**。本机套接字和动态代理不显示浏览器操作。
 
 本机 channel 监听优先：重复或重叠的 `local->remote` 监听会在 SSH 启动前被拒绝。
 Web 默认跳过 channel 已占用的端口；`strict = true` 时冲突直接校验失败。通配地址
@@ -859,23 +872,25 @@ passphrase = "key-passphrase"
 
 #### 4.4 暴露本机端口给服务器(remote->local / ssh -R)
 
+以下两个独立示例沿用 4.1 节的密钥登录别名。
+
 ```toml
 [[channels]]
 name      = "expose-local-web"
-hostname  = "jumpbox"
+hostname  = "prod-db"
 direction = "remote->local"
 remote    = "8022"           # 服务器在 127.0.0.1:8022 监听
 local     = "80"             # 收到连接桥接到本机 127.0.0.1:80
 ```
 
-要让服务器在 `0.0.0.0:8022` 上监听(让其它机器也能连)，把 `remote` 改成 `"0.0.0.0:8022"`，**并且**服务器 `/etc/ssh/sshd_config` 里必须开 `GatewayPorts yes`(或 `clientspecified`)。
+仅供服务器本机使用时保留回环绑定。如需监听指定的局域网接口，请使用 `GatewayPorts clientspecified`，指定地址并限制访问来源。[GatewayPorts yes](https://man.openbsd.org/sshd_config.5#GatewayPorts) 会强制通配绑定，即使客户端请求回环地址。
 
 如果内网 HTTPS 服务只能由本机解析和访问，可以直接配置 URL：
 
 ```toml
 [[channels]]
 name      = "internal-api"
-hostname  = "jumpbox"
+hostname  = "prod-db"
 direction = "remote->local"
 remote    = "18443"
 local     = "https://api.internal.example/v1"
@@ -886,14 +901,16 @@ local     = "https://api.internal.example/v1"
 客户端必须在请求 URL 中包含该路径。daemon 只转发客户端实际发送的字节，TLS
 数据流原样透传。
 
-#### 4.5 监听到所有网卡
+#### 4.5 在可信局域网共享本机监听器
+
+将 IP 替换为本机局域网地址。用防火墙限制来源，仅允许可信设备访问。应用仍需独立认证。
 
 ```toml
 [[channels]]
 name      = "shared-db"
 hostname  = "prod-db"
 direction = "local->remote"
-local     = "0.0.0.0:3306"   # 本机所有网卡都接受连接
+local     = "192.168.1.10:13306"
 remote    = "3306"
 ```
 
@@ -952,18 +969,19 @@ remote    = "3306"
 
 效果:本机 `127.0.0.1:3306` ⇄ `bastion` ⇄ `10.0.5.20:3306`。多跳就把 `ProxyJump` 写成逗号列表(`ProxyJump dmz-jump,inner-jump`)，按从外到内的顺序。
 
-第一次跑之前确认目标主机和跳板都已在 `~/.ssh/known_hosts` 里:
+首次登录时，分别核对跳板机和目标机的指纹后再接受密钥。每次登录后退出。
 
 ```bash
-ssh-keyscan -p 22 bastion.example.com >> ~/.ssh/known_hosts
-# 或者
-ssh bastion   # 让 OpenSSH 提示你是否信任并写入
+ssh bastion
+ssh inner-db
 ```
 
 #### 4.8 用 `generate` 生成脚手架
 
+生成命令会覆盖输出文件，请选用新文件名。生成时若使用 `--ssh-config FILE`，请在生成的 TOML 顶层设置 `ssh_config`，让启动时读取同一个 SSH 配置。
+
 ```bash
-ssh-channels-hub generate -o config.toml
+ssh-channels-hub generate -o draft.toml
 ```
 
 工具扫一遍 `~/.ssh/config`，为每个 alias 输出**注释掉的** `[[channels]]` 模板。取消注释、填上 `local` / `remote` 端口即可。无 `IdentityFile` 的 host 同时会附上 `[auth.<alias>]` 模板。
@@ -987,8 +1005,10 @@ ssh-channels-hub hosts --format json
 ### 5. 配置验证
 
 ```bash
-ssh-channels-hub validate --config /path/to/config.toml
+ssh-channels-hub validate /path/to/config.toml
 ```
+
+把配置路径作为位置参数放在 `validate` 后。验证在本机离线进行，成功只代表配置检查通过。SSH 登录、套接字路径是否空闲和应用响应还需启动后验证。
 
 会做的检查:
 
@@ -997,8 +1017,8 @@ ssh-channels-hub validate --config /path/to/config.toml
 - 该 alias 有 `HostName` 和 `User`
 - 该 alias 有 `IdentityFile` 或 `[auth.<alias>].password` 二选一
 - `direction` 取值合法
-- `local` / `remote` 是合法的 `port`、`host:port` 或 HTTP/HTTPS URL
-- 如果 channel 走 `ProxyJump`:每一跳的别名都已定义、有 `User` 和 `HostName`、有可用的 publickey(显式 `IdentityFile`、`Host *` 全局，或唯一一个 `~/.ssh/id_*` 默认 key)
+- 检查转发模式、端点格式和本地监听冲突，包括固定转发的 Unix Socket 路径
+- 如果 channel 走 `ProxyJump`:每一跳的别名都已定义、有 `User` 和 `HostName`、能解析出密钥路径(显式 `IdentityFile`、`Host *` 全局，或唯一一个 `~/.ssh/id_*` 默认 key)
 - 如果有 `ProxyJump`，还会做两项环境前置检查:
   - **失败**:跳板的 `IdentityFile` 文件确实不存在(键路径已解析但落不到磁盘)
   - **警告**:跳板主机在 `~/.ssh/known_hosts` 中没有对应记录(运行时会被严格校验拒绝)
@@ -1039,12 +1059,11 @@ ProxyJump 写成了 `user@host:port` 的字面形式。在 `~/.ssh/config` 里�
 
 #### `ProxyJump alias 'X' uses encrypted IdentityFile`
 
-跳板用的 key 被 passphrase 保护，守护进程没法交互输入。要么解密保存(`ssh-keygen -p -f ~/.ssh/id_xxx` 把 passphrase 设为空)，要么把 `IdentityFile` 指向一把未加密的 key。终点 host 不受此限，可以用 `[auth.<alias>].passphrase` 提供。
+跳板不支持交互输入口令，请使用符合组织策略的专用无口令密钥。目标机可使用 `[auth.<alias>].passphrase`。
 
 #### `SSH target key is not trusted; refusing`
 
-目标 host 不在 `~/.ssh/known_hosts` 中。CLI 日志和 Web 状态页会给出
-`ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts`；先核对指纹，确认无误后再执行。
+按[主机密钥核验步骤](troubleshooting.md#缺少主机密钥记录)确认目标机指纹并记录密钥。
 
 #### `SSH target host key changed; refusing`
 
@@ -1053,7 +1072,7 @@ ProxyJump 写成了 `user@host:port` 的字面形式。在 `~/.ssh/config` 里�
 
 #### `ProxyJump host not in known_hosts; refusing`
 
-启动日志或 Web 状态页里出现这条，说明某个跳板的主机公钥不在 `~/.ssh/known_hosts`。先核对指纹，再执行页面给出的 `ssh-keyscan` 命令，或对跳板 `ssh <alias>` 一次让 OpenSSH 帮你写入。
+按[主机密钥核验步骤](troubleshooting.md#缺少主机密钥记录)独立核验跳板机。
 
 #### `ProxyJump host key changed since last contact`
 

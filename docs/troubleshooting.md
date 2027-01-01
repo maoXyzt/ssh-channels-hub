@@ -8,12 +8,9 @@
 
 #### Missing host key
 
-The target or a `ProxyJump` host is missing from `~/.ssh/known_hosts`. After
-verifying the fingerprint, run the command shown in the CLI log or Web page:
+Use the SSH alias from the channel. For example, run `ssh bastion`, log out, then run `ssh inner-db` for the target behind it. Confirm **each** displayed fingerprint through a trusted channel before accepting it. The hub reads `~/.ssh/known_hosts`. If the aliases live in a custom SSH config, pass the same file to [OpenSSH](https://man.openbsd.org/ssh.1#F) with `ssh -F FILE bastion` and `ssh -F FILE inner-db`. Replace `FILE` with the path from `ssh_config`. If OpenSSH stores keys elsewhere, make sure the verified entries also exist in the hub’s file.
 
-```bash
-ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts
-```
+A scan only collects keys. Verify the exact keys before installing them. See the [OpenSSH keyscan manual](https://man.openbsd.org/ssh-keyscan.1). Recheck the affected route after restarting the service.
 
 #### Changed host key
 
@@ -36,8 +33,7 @@ address. Change the port or stop that process. Find it with
 
 ### Privileged local port
 
-Binding a port below 1024 requires root (Linux/macOS) or Administrator
-permissions (Windows).
+If the OS denies a bind, try an unused high port such as `18080`. Check local access policy before changing privileges.
 
 ### SSH connection or authentication fails
 
@@ -50,8 +46,20 @@ Set `[auth.<alias>] passphrase = "..."` for an encrypted target key.
 
 ### Channel forwarding fails
 
-Verify the destination service from the SSH server and check that the server
-allows TCP forwarding. `remote->local` channels must be tested server-side.
+Check the destination from the machine that dials it. For `local->remote` this is the server. For `remote->local` this is the hub machine. Test the listener from the opposite side. See the [verification matrix](testing.md#manual-verification).
+
+| Symptom | Next check |
+|---|---|
+| `Connected` but the request fails | Confirm the application protocol, port and hostname. Try the same request directly at the destination. Check the server’s forwarding policy. |
+| `status` shows a different service | Check `-c FILE`. Instances in one directory share PID and port files. Start each in its own directory. |
+| Proxy client bypasses the tunnel | Check `NO_PROXY` and `no_proxy`. Use the explicit proxy commands in the [examples](../examples/README.md#http--mixed). |
+| Routes recover together | Compatible channels share an SSH session. Compare the previous disconnect reason and retry state in `status -w`. |
+
+### Unix socket failures
+
+- For a **local listener**, check the parent with `ls -ld /home/alice/private`. Use a private directory owned by the hub user (mode `0700`) and a free filename. Use a short absolute path. Outside macOS, check that `/proc/self/fd` is accessible.
+- For a **remote socket**, check [AllowStreamLocalForwarding](https://man.openbsd.org/sshd_config.5#AllowStreamLocalForwarding) and the SSH account's access. A forward to a server socket needs `local` or `yes`. A server socket listener needs `remote` or `yes`.
+- For **address in use**, check the listener owner and any running services before removing a confirmed stale socket. The hub never removes remote files. A denied socket registration fails the channel for this session without triggering a reconnect. The next session retries it. After fixing the cause, restart to retry immediately.
 
 ### `400 The plain HTTP request was sent to HTTPS port`
 
@@ -62,7 +70,7 @@ preserve the original Host, SNI, and certificate name while connecting through
 the forwarded port:
 
 ```bash
-curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
+curl --noproxy '*' --connect-to 'api.internal.example:443:127.0.0.1:18443' \
   'https://api.internal.example/v1/models'
 ```
 
@@ -82,7 +90,7 @@ For a WebSocket endpoint, check the gateway handshake from the SSH server
 (replace `/events` with the service's WebSocket path):
 
 ```bash
-curl --http1.1 --include --no-buffer --max-time 5 \
+curl --noproxy '*' --http1.1 --include --no-buffer --max-time 5 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
@@ -108,12 +116,9 @@ Detailed validation messages are listed in the
 
 #### 缺少主机密钥记录
 
-目标 host 或 `ProxyJump` 跳板不在 `~/.ssh/known_hosts` 中。核对指纹后，执行
-CLI 日志或 Web 页面给出的命令：
+使用配置中的 SSH 别名。经过跳板时先运行 `ssh bastion`，退出后再运行 `ssh inner-db` 登录目标机。分别通过可信渠道核对指纹，确认一致后再接受。Hub 读取 `~/.ssh/known_hosts`，指定其他 SSH 配置文件不会改变该路径。若别名定义在自选文件中，用 [OpenSSH 的 -F 选项](https://man.openbsd.org/ssh.1#F) 分别运行 `ssh -F FILE bastion` 和 `ssh -F FILE inner-db`。将 `FILE` 替换为 `ssh_config` 指向的文件。如果 OpenSSH 将密钥保存在其他位置，确认已核验的记录也存在于 Hub 读取的文件中。
 
-```bash
-ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts
-```
+扫描只能收集密钥，写入前要逐一验证收集到的密钥。参见 [OpenSSH 密钥扫描手册](https://man.openbsd.org/ssh-keyscan.1)。重启服务后再检查受影响的路由。
 
 #### 主机密钥已变更
 
@@ -134,7 +139,7 @@ ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts
 
 ### 特权端口
 
-绑定小于 1024 的端口时，Linux/macOS 需要 root 权限，Windows 需要管理员权限。
+如果系统拒绝绑定，先改用 `18080` 等空闲高端口。需要保留原端口时，请核对系统的端口权限策略。
 
 ### SSH 连接或认证失败
 
@@ -146,8 +151,20 @@ ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts
 
 ### Channel 转发失败
 
-从 SSH 服务器验证目标服务可访问，并确认服务器允许 TCP 转发。
-`remote->local` channel 需要在服务器端测试。
+在负责连接目标的一侧直接访问服务。正向转发在远端检查目标，反向转发在本机检查目标。再从另一侧访问监听器，参见[验证表](testing.md#手动验证)。
+
+| 现象 | 下一步 |
+|---|---|
+| `Connected` 但请求失败 | 核对协议、端口和主机名。在目标侧直接发起相同请求，并检查服务器转发策略。 |
+| `status` 显示另一组通道 | 检查 `-c FILE`。同一目录共用 PID 和端口文件，请将并行实例分目录运行。 |
+| 代理客户端绕过隧道 | 检查 `NO_PROXY` 和 `no_proxy`。使用[示例](../examples/README-zh.md#http--mixed)中的显式代理命令。 |
+| 多条通道同时重连 | 兼容通道共享 SSH 会话。用 `status -w` 对照上次断线原因和重试状态。 |
+
+### Unix Socket 故障
+
+- **本机监听**。用 `ls -ld /home/alice/private` 检查父目录。目录需归运行用户所有，权限为 `0700`，路径应简短、绝对且未被占用。macOS 以外的 Unix 系统还要确认 `/proc/self/fd` 可访问。
+- **远端套接字**。检查 [AllowStreamLocalForwarding](https://man.openbsd.org/sshd_config.5#AllowStreamLocalForwarding) 和 SSH 用户的文件访问权限。正向连接远端套接字需要 `local` 或 `yes`，反向监听远端套接字需要 `remote` 或 `yes`。
+- **路径已占用**。先检查文件所有者和运行中的服务，确认是残留套接字后再清理。Hub 不会删除远端文件。远端套接字注册被拒后，该通道在本次会话中失败，不会因此触发重连。下一次建连时会重新注册。修复后可重启服务立即重试。
 
 ### `400 The plain HTTP request was sent to HTTPS port`
 
@@ -157,7 +174,7 @@ ssh-keyscan -p <port> <host> >> ~/.ssh/known_hosts
 和证书域名：
 
 ```bash
-curl --connect-to 'api.internal.example:443:127.0.0.1:18443' \
+curl --noproxy '*' --connect-to 'api.internal.example:443:127.0.0.1:18443' \
   'https://api.internal.example/v1/models'
 ```
 
@@ -177,7 +194,7 @@ WebSocket endpoint 应从 SSH 服务器使用下面的命令检查；将 `/event
 此命令仅验证握手，不验证 WebSocket 帧收发。
 
 ```bash
-curl --http1.1 --include --no-buffer --max-time 5 \
+curl --noproxy '*' --http1.1 --include --no-buffer --max-time 5 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
   -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \

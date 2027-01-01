@@ -22,29 +22,25 @@ discovery and uses the supplied path.
 
 ```text
 Load and resolve configuration
-  -> reject occupied local listeners
-  -> create ServiceManager
+  -> create ServiceManager and check local TCP ports
+  -> resolve aliases and reject duplicate reverse Unix paths
   -> group compatible channels by SSH route
   -> start one SshManager per group
-  -> start IPC and, when enabled, the Web status page
+  -> start the optional Web page, then IPC
   -> write runtime PID and port files
   -> wait for Ctrl+C or IPC stop
   -> cancel the service, remove runtime files, and stop managers
 ```
 
-Foreground mode remains attached to the terminal. `start -D` spawns a detached
-child that runs the same service workflow.
+SSH setup runs asynchronously. Check `status` for each channel after startup. A Unix bind error can leave sibling routes running. The daemon child redirects standard streams to null. Use `start --debug` in the foreground for diagnostics.
 
 #### `stop`
 
-The command reads the runtime IPC port, sends `stop`, and waits for the running
-process to cancel its tasks and remove runtime files. Stale files are cleaned up
-when no process can be reached.
+The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. After a successful signal it pauses briefly, then removes runtime files. Stale files are also cleared if IPC fails. A reply acknowledges the request. The worker may still be closing listeners.
 
 #### `restart`
 
-The command stops the current daemon when present, waits for shutdown, cleans
-stale runtime files, and starts a new daemon.
+The client requests shutdown if the port file exists, cleans run files and launches a detached instance. Use a separate directory per concurrent instance because filenames are fixed. When shutdown is slow, verify the old process has released its listeners before starting another instance.
 
 #### `status`
 
@@ -62,7 +58,7 @@ preflight checks without starting listeners.
 
 #### `generate`, `hosts`, and `test`
 
-- `generate` turns SSH config aliases into commented channel templates.
+- `generate` writes commented templates and replaces its output file.
 - `hosts` reports which aliases are supported and why.
 - `test` probes active `local->remote` listeners; `remote->local` channels are
   skipped and must be tested server-side.
@@ -153,7 +149,7 @@ Ctrl+C or IPC stop
   -> remove PID, IPC-port, and Web-port files
   -> stop each SshManager
   -> cancel listeners and forwarding tasks
-  -> close SSH sessions
+  -> await local socket file cleanup and close SSH sessions
   -> mark channels Stopped
 ```
 
@@ -185,26 +181,25 @@ Ctrl+C or IPC stop
 
 ```text
 加载并解析配置
-  -> 拒绝已占用的本地监听地址
-  -> 创建 ServiceManager
+  -> 创建 ServiceManager 并检查本地 TCP 端口
+  -> 解析 SSH 别名并拒绝重复的远端 Unix 监听路径
   -> 按 SSH 路由分组兼容 channels
   -> 每组启动一个 SshManager
-  -> 启动 IPC，以及启用时的 Web 状态页
+  -> 按需启动 Web 状态页，然后启动 IPC
   -> 写入 PID 和端口运行时文件
   -> 等待 Ctrl+C 或 IPC stop
   -> 取消服务、删除运行时文件并停止 managers
 ```
 
-前台模式保持连接终端；`start -D` 启动脱离终端的子进程，执行相同的服务流程。
+SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监听失败时，其他通道仍可运行。后台进程的标准流被重定向到空设备，排查时请在前台运行 `start --debug`。
 
 #### `stop`
 
-读取运行时 IPC 端口并发送 `stop`。运行中的进程取消任务、关闭服务并删除运行时
-文件；无法连接进程时会清理陈旧文件。
+客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。发送成功后短暂等待并移除运行文件。IPC 失败也会清理陈旧文件。收到应答时，后台任务可能仍在关闭监听器。
 
 #### `restart`
 
-停止已有 daemon，等待退出并清理陈旧运行时文件，然后启动新的 daemon。
+端口文件存在时先请求停止，清理运行文件后启动新的后台实例。文件名固定，并行实例应使用不同目录。退出较慢时，请先确认旧进程已释放监听器再启动新实例。
 
 #### `status`
 
@@ -218,7 +213,7 @@ Ctrl+C or IPC stop
 
 #### `generate`、`hosts` 和 `test`
 
-- `generate` 根据 SSH config alias 生成注释状态的 channel 模板。
+- `generate` 根据 SSH 别名生成注释模板，覆盖指定的输出文件。
 - `hosts` 报告 alias 是否受支持及原因。
 - `test` 探测运行中的 `local->remote` 本地监听；`remote->local` 需在服务器端验证。
 
@@ -300,7 +295,7 @@ Ctrl+C 或 IPC stop
   -> 删除 PID、IPC 端口和 Web 端口文件
   -> 停止每个 SshManager
   -> 取消 listener 和转发任务
-  -> 关闭 SSH session
+  -> 等待本机套接字文件清理并关闭 SSH session
   -> 将 channels 标记为 Stopped
 ```
 

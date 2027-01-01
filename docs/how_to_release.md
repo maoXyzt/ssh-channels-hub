@@ -114,14 +114,16 @@ pushes skip it; release tag pushes run the actual publish job.
 
 #### 4.1 Switch to the release branch
 
-Project releases are made from `main`. `cargo-release` 1.1.2 does not enforce
-this by default, so switch branches explicitly:
+Merge the PRs intended for this release into `main` before continuing. Update the local branch and inspect the commits since the last release. Replace `v0.8.0` below with the last published release tag.
 
 ```bash
-git checkout main
-git pull
-git merge --ff-only dev   # or merge a pull request into main
+git switch main
+git pull --ff-only --prune
+git status --short --branch
+git log --oneline v0.8.0..HEAD
 ```
+
+Confirm that the working tree is clean, `main` matches `origin/main` and the log includes every intended merge or squash commit before tagging.
 
 #### 4.2 Preview the release
 
@@ -138,8 +140,10 @@ Confirm that the preview reports it would update both Cargo files, create
 
 #### 4.3 Execute
 
+Run the command you previewed in 4.2 with `--execute` added. For a retry, preview the exact unused version first (for example, `cargo release 0.2.2` if `v0.2.1` failed). Replace `0.2.2` below with that same version.
+
 ```bash
-cargo release patch --execute
+cargo release 0.2.2 --execute
 ```
 
 This updates `Cargo.toml` and `Cargo.lock`, commits, creates an annotated tag,
@@ -148,9 +152,11 @@ and pushes the branch and tags.
 #### 4.4 Monitor CI
 
 Watch the [build workflow](https://github.com/maoXyzt/ssh-channels-hub/actions).
-After all jobs pass, confirm the GitHub Release archives and checksums, the new
+The publishing jobs run independently once their dependencies pass. Confirm the GitHub Release archives and checksums, the new
 [crates.io version](https://crates.io/crates/ssh-channels-hub), and the new
 [PyPI version](https://pypi.org/project/ssh-channels-hub/).
+
+For every GitHub Release, compare its notes with the full commit range. For example, run `git log --oneline v0.2.0..v0.2.2` with the previous published GitHub Release tag and the new release tag. An intervening tag can truncate `git-cliff --latest` even if only crates.io or PyPI published that version, or nothing shipped. Include changes from those tags when editing the GitHub Release to fill any gaps.
 
 ### 5. Release safeguards
 
@@ -168,17 +174,15 @@ After all jobs pass, confirm the GitHub Release archives and checksums, the new
 
 #### `publish` reports `crate version is already uploaded`
 
-crates.io versions are immutable. Bump to a new version. Remove the incomplete
-tag if necessary before retrying.
+crates.io versions are immutable. Bump to a new version. Check GitHub and PyPI independently for a partial release.
 
 #### `verify-tag` fails
 
-The tag does not match `Cargo.toml`, usually because it was created manually:
+Check the manifest at the tagged commit and compare it with the tag. Replace the example version with the failing tag. Verify the release and both registries before deciding how to recover. Preserve published tags. If any artifact shipped, follow section 4 with a fresh version. If nothing shipped, leave the mismatched tag untouched and choose a higher unused version for the retry. Check that the preview in section 4.2 proposes a new tag and that the version is free in both registries.
 
 ```bash
-git tag -d v<wrong>
-git push --delete origin v<wrong>
-cargo release <correct> --execute
+git show v0.2.1:Cargo.toml | grep '^version'
+git show --no-patch v0.2.1
 ```
 
 #### Release notes are empty or omit a commit
@@ -203,15 +207,16 @@ PyPI files are immutable. Bump the version and publish again.
 
 ### 7. Withdrawing a release
 
-crates.io versions cannot be deleted, but they can be yanked:
+Check the exact version first. This example yanks a crates.io version. The commented command reverses the yank.
 
 ```bash
 cargo yank --version 0.2.1
-cargo yank --version 0.2.1 --undo
+# cargo yank --version 0.2.1 --undo
 ```
 
-Yank the PyPI version from its project page. A GitHub Release can be deleted,
-and its tag can be removed with `git push --delete origin v0.2.1`.
+On the [PyPI releases page](https://pypi.org/manage/project/ssh-channels-hub/releases/), select **Options → Yank** for the affected version, give the reason and confirm. See [PyPI yanking](https://docs.pypi.org/project-management/yanking/).
+
+Keep the Git tag. [Edit the GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#editing-a-release) to describe the withdrawal and link the replacement. Mark the replacement as latest. If there is no replacement yet, mark the withdrawn release as a pre-release. Verify that it no longer carries the Latest label.
 
 ## 中文
 
@@ -319,13 +324,16 @@ CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过�
 
 #### 4.1 切换到发版分支
 
-项目约定从 `main` 发版。`cargo-release` 1.1.2 默认不强制发版分支，因此需手动切换:
+先将本次发版所需的 PR 合并到 `main`，再同步本地分支并检查自上次发版以来的提交。将下方 `v0.8.0` 替换为上次成功发布的标签。
 
 ```bash
-git checkout main
-git pull
-git merge --ff-only dev   # 或走 PR 合并到 main
+git switch main
+git pull --ff-only --prune
+git status --short --branch
+git log --oneline v0.8.0..HEAD
 ```
+
+打标签前，确认工作区干净、`main` 与 `origin/main` 一致，且日志包含每个预期的合并或 squash 提交。
 
 #### 4.2 干跑确认
 
@@ -346,8 +354,10 @@ cargo release 1.0.0          # 指定版本
 
 #### 4.3 真正执行
 
+在第 4.2 节已预览的命令末尾加上 `--execute`。重试时先预览明确指定的未占用版本。例如，若 `v0.2.1` 失败，可先运行 `cargo release 0.2.2`。将下方 `0.2.2` 替换为刚才预览的版本。
+
 ```bash
-cargo release patch --execute
+cargo release 0.2.2 --execute
 ```
 
 执行后 `cargo-release` 会自动:
@@ -360,15 +370,17 @@ cargo release patch --execute
 #### 4.4 等 CI 跑完
 
 1. <https://github.com/maoXyzt/ssh-channels-hub/actions> 观察 `build` workflow
-2. 顺序:`preflight` + `verify-tag` → `lint` → `build (×3)` + `wheels (×3)` + `changelog` → `release` + `publish` + `publish-pypi`
+2. `build` 和 `wheels` 在 `lint` 后并行运行。GitHub Release 依赖构建和变更日志，crates.io 依赖构建，PyPI 依赖 wheel。三个发布任务各自执行，请分别确认。
 3. 全绿后:
    - GitHub Releases 出现 `v<new-version>`，挂着 3 份压缩包 + `.sha256`，body 是 git-cliff 渲染的 changelog
    - <https://crates.io/crates/ssh-channels-hub> 出现新版本
    - <https://pypi.org/project/ssh-channels-hub/> 出现新版本和 3 份 wheel
 
+每次发布 GitHub Release 都要对照完整提交范围核对说明。例如，运行 `git log --oneline v0.2.0..v0.2.2`，将两个标签分别替换为上一个已发布的 GitHub Release 标签和本次发布的标签。即使中间版本只发布到了 crates.io 或 PyPI，或完全没有发布，中间标签也可能让 `git-cliff --latest` 漏掉较早的提交。编辑 GitHub Release 说明，补齐遗漏的变更，包括这些中间版本的变更。
+
 ### 5. 防呆机制
 
-发错版本的途径基本都被堵住:
+发布前请核对以下检查项。
 
 | 风险 | 防御 |
 |---|---|
@@ -384,16 +396,15 @@ cargo release patch --execute
 
 #### CI `publish` job 报 `crate version is already uploaded`
 
-同一 `version` 在 crates.io 上已存在。crates.io 不允许覆盖，必须 bump 一个新版本号重发。本次的 `v<x.y.z>` tag 也建议 `git tag -d v<x.y.z> && git push --delete origin v<x.y.z>` 删掉，避免 GitHub Release 卡在半成品状态。
+crates.io 上的同版本不能覆盖。先核对 GitHub 和 PyPI 是否已部分发布，再决定新版本号。
 
 #### CI `verify-tag` job 失败
 
-tag 名和 `Cargo.toml` 的 `version` 对不上。一般是手动 `git tag` 而绕过了 `cargo release` 导致。删 tag 重来:
+检查标签所指提交的版本号。将示例版本替换为出错的标签。先核对 GitHub Release、crates.io 和 PyPI 的实际发布状态。保留已发布的标签。若任一产物已发布，按第 4 节使用新版本号。若尚无产物发布，保留错误标签，选择更高且未占用的版本重试。按第 4.2 节预览，确认会创建新标签，并核对两个包仓库都未使用该版本。
 
 ```bash
-git tag -d v<wrong>
-git push --delete origin v<wrong>
-cargo release <correct> --execute
+git show v0.2.1:Cargo.toml | grep '^version'
+git show --no-patch v0.2.1
 ```
 
 #### Release notes 空了 / 缺少某个 commit
@@ -418,9 +429,9 @@ crates.io 不允许删除版本，只能 `yank`(标记为不推荐使用，新�
 
 ```bash
 cargo yank --version 0.2.1
-cargo yank --version 0.2.1 --undo   # 反悔
+# cargo yank --version 0.2.1 --undo   # 反悔
 ```
 
-PyPI 版本也不能覆盖；需要撤回时在 PyPI 版本页面执行 yank。
+在 [PyPI 版本管理页](https://pypi.org/manage/project/ssh-channels-hub/releases/) 找到受影响的版本，选择 **Options → Yank**，填写原因并确认。参见 [PyPI 撤回说明](https://docs.pypi.org/project-management/yanking/)。
 
-GitHub Release 可以直接在网页删除；git tag 用 `git push --delete origin v0.2.1` 移除。
+保留 Git 标签。[编辑 GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#editing-a-release)，写明撤回原因并链接到替代版本。将替代版本设为最新版本。暂无替代版本时，将撤回版本标记为预发布。确认撤回版本已不再显示 Latest 标记。
