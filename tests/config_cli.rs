@@ -213,3 +213,35 @@ remote="5432"
     "{strict:?}"
   );
 }
+
+#[test]
+fn machine_reports_keep_stdout_parseable_and_secrets_private() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  fs::write(&path, "ssh_config='hosts'\nchannels=[]\nextra=true").unwrap();
+  for (args, success, field, value) in [
+    (vec!["validate", "--json", "--debug"], true, "ok", true),
+    (vec!["validate", "--json", "--strict"], false, "ok", false),
+    (vec!["test", "--json"], true, "ok", true),
+    (vec!["status", "--json"], true, "ready", false),
+    (
+      vec!["status", "--json", "--require-all"],
+      false,
+      "ready",
+      false,
+    ),
+  ] {
+    let output = run(&dir, &args);
+    assert_eq!(output.status.success(), success, "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[field], value);
+  }
+  assert!(!run(&dir, &["wait", "--timeout", "1"]).status.success());
+  fs::write(&path, "[auth.demo]\npassword='secret-value' invalid").unwrap();
+  for command in ["status", "validate", "test"] {
+    let output = run(&dir, &[command, "--json"]);
+    assert!(!output.status.success());
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    assert!(!format!("{output:?}").contains("secret-value"));
+  }
+}

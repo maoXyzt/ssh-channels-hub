@@ -79,6 +79,22 @@ useful for monitoring a fragile link.")]
     /// Watch refresh interval in seconds (minimum 1, only used with --watch).
     #[arg(short = 'n', long, default_value_t = 2, value_name = "SECONDS")]
     interval: u64,
+    /// Emit one JSON object per snapshot.
+    #[arg(long)]
+    json: bool,
+    /// Fail unless the service is running and every channel is connected.
+    #[arg(long, conflicts_with = "watch")]
+    require_all: bool,
+  },
+
+  /// Wait until all channels (or one named channel) are connected.
+  Wait {
+    /// Maximum wait in seconds.
+    #[arg(long, default_value_t = 30, value_parser = clap::value_parser!(u32).range(1..))]
+    timeout: u32,
+    /// Only require this channel to be connected.
+    #[arg(long)]
+    channel: Option<String>,
   },
 
   /// Validate config.toml — resolves each channel against ~/.ssh/config.
@@ -91,6 +107,9 @@ unparseable ports, and hosts that need a password but have no
     /// Fail on configuration or jump-host preflight warnings.
     #[arg(long)]
     strict: bool,
+    /// Emit a JSON validation report.
+    #[arg(long)]
+    json: bool,
 
     /// config.toml to validate (overrides -c).
     config: Option<PathBuf>,
@@ -138,9 +157,9 @@ Check each configured channel against live IPC status. Local TCP and Unix
 listeners receive a connection without payload. Reverse forwards report
 registration only. Use an application client to verify end-to-end traffic.")]
   Test {
-    /// config.toml to test against (overrides -c).
-    #[arg(short, long, value_name = "FILE")]
-    config: Option<PathBuf>,
+    /// Emit a JSON listener check report.
+    #[arg(long)]
+    json: bool,
   },
 }
 

@@ -272,6 +272,27 @@ remote = "unix:/run/service.sock"
           .args(["port", name]);
         cmd
       };
+      let cli = |args: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"));
+        cmd.env("HOME", &home).current_dir(&home).args(args);
+        cmd
+      };
+      assert!(
+        cli(&["wait", "--channel", "direct", "--timeout", "2"])
+          .output()
+          .await
+          .unwrap()
+          .status
+          .success()
+      );
+      let status = cli(&["status", "--json", "--require-all"])
+        .output()
+        .await
+        .unwrap();
+      assert!(!status.status.success()); // occupied socket
+      let snapshot: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+      assert_eq!(snapshot["ready"], false);
+      assert_eq!(snapshot["state"], "Running");
       let assigned = query("tcp-to-unix").output().await.unwrap();
       assert!(assigned.status.success(), "{assigned:?}");
       assert_eq!(

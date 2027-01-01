@@ -139,6 +139,9 @@ instead of being retried.
 Each `SshManager` updates shared per-channel health cells. `ServiceManager`
 aggregates snapshots for two consumers:
 
+- `status --json` reports state, ready, error and channels. Watch mode emits one object per line. For a single check use `status --require-all`. Readiness requires a running service and a nonempty set of connected channels with no failures or pending connections.
+- `wait --timeout 30` polls until ready or exits nonzero on timeout. Add `--channel NAME` for one unambiguous channel. Readiness does not verify upstream applications.
+- `validate --json` and `test --json` print ok, warnings, errors and channels. Check the exit code even when parsing JSON.
 - IPC serializes status for `status` and `status --watch`.
 - The loopback Web server renders the latest snapshot for each request.
 
@@ -287,6 +290,9 @@ jitter 指数退避继续恢复；session 成功后两层状态都会重置。
 每个 `SshManager` 更新共享的 channel 健康状态，`ServiceManager` 汇总快照供两个
 消费者使用：
 
+- `status --json` 输出 state、ready、error、channels。持续监控时每行一个 JSON 对象。单次检查可用 `status --require-all`，要求服务运行、通道非空且全部已连接。
+- `wait --timeout 30` 轮询至就绪，超时返回非零退出码。加 `--channel NAME` 只等待指定的唯一通道。就绪检查不验证上游应用。
+- `validate --json` 和 `test --json` 输出 ok、warnings、errors、channels。解析 JSON 时也应检查退出码。
 - IPC 为 `status` 和 `status --watch` 序列化状态。
 - loopback Web 服务在每次请求时渲染最新快照。
 
