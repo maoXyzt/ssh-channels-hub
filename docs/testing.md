@@ -21,7 +21,7 @@ cargo run -- test
 cargo run -- --config config.toml test
 ```
 
-Use the same config as the running service. The command exits nonzero for an empty configuration, unavailable IPC, a missing or ambiguous match, a channel outside Connected, or a failed local probe. Matching uses name, SSH alias, direction, mode and endpoints. Restart after edits. A status snapshot cannot establish that the destination application is reachable.
+Use the same config as the running service. The command exits nonzero for unavailable IPC, a missing or ambiguous match, a channel outside Connected, or a failed local probe. Matching uses name, SSH alias, direction, mode and endpoints. Restart after edits. A status snapshot cannot establish that the destination application is reachable.
 
 | Check | What it establishes |
 |---|---|
@@ -132,7 +132,7 @@ cargo run -- test
 cargo run -- --config config.toml test
 ```
 
-请使用运行实例的配置文件，编辑后重启服务。配置中无通道、IPC 不可用、无法唯一匹配、通道未连接或本机探测失败时，命令以非零状态退出。匹配依据为名称、SSH 别名、方向、模式和端点。状态快照无法证明目标应用可用。
+请使用运行实例的配置文件，编辑后重启服务。IPC 不可用、无法唯一匹配、通道未连接或本机探测失败时，命令以非零状态退出。匹配依据为名称、SSH 别名、方向、模式和端点。状态快照无法证明目标应用可用。
 
 | 检查 | 能确认什么 |
 |---|---|

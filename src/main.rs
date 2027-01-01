@@ -18,7 +18,7 @@ use clap::Parser;
 use cli::{Cli, Commands, HostOutputFormat};
 use config::AppConfig;
 use host_check::{HostSupportReport, HostSupportStatus, analyze_hosts};
-use port_check::test_tunnel_connection;
+use port_check::test_port_connection;
 use service::{ServiceManager, ServiceState};
 use ssh_config::{default_ssh_config_path, parse_ssh_config};
 use std::path::{Path, PathBuf};
@@ -455,10 +455,13 @@ async fn handle_ipc_connection(
 
 /// Read port file (plain text) and connect to main process to fetch status.
 async fn query_status_via_ipc(config_path: &Path) -> AnyhowResult<service::ServiceStatus> {
-  let port_path = port_file_path(config_path);
-  let content =
-    std::fs::read_to_string(&port_path).context("Read port file (is service running?)")?;
-  let port: u16 = content.trim().parse().context("Parse port file")?;
+  let port = daemon::read_port(config_path)
+    .context("Read port file")?
+    .context("Read port file (is service running?)")?;
+  query_status_port(port).await
+}
+
+async fn query_status_port(port: u16) -> AnyhowResult<service::ServiceStatus> {
   let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
     .await
     .context("Connect to service (is it running?)")?;
@@ -968,16 +971,20 @@ fn matches_channel(conn: &config::ConnectionConfig, row: &service::ChannelStatus
 
 async fn check_channel(
   conn: &config::ConnectionConfig,
-  rows: &[service::ChannelStatus],
+  rows: &mut Vec<service::ChannelStatus>,
 ) -> AnyhowResult<&'static str> {
-  let mut matches = rows.iter().filter(|row| matches_channel(conn, row));
-  let row = matches
+  let mut matches = rows
+    .iter()
+    .enumerate()
+    .filter(|(_, row)| matches_channel(conn, row));
+  let (index, _) = matches
     .next()
     .context("no matching channel in the running service")?;
   anyhow::ensure!(
     matches.next().is_none(),
     "ambiguous channel in the running service"
   );
+  let row = rows.swap_remove(index);
   anyhow::ensure!(
     row.health.is_connected(),
     "channel is not connected ({:?})",
@@ -998,7 +1005,7 @@ async fn check_channel(
     return Ok("connected channel, local socket accepted a connection");
   }
   anyhow::ensure!(
-    test_tunnel_connection(&local.host, local.port).await?,
+    test_port_connection(&local.host, local.port).await?,
     "local listener {local} unavailable"
   );
   Ok("connected channel, local TCP listener accepted a connection")
@@ -1008,8 +1015,28 @@ async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
   ui::header("🧪", "Testing channels");
   ui::kv_dim("Config", config_path.display());
   let config = AppConfig::from_file(&config_path).context("Failed to load configuration")?;
-  anyhow::ensure!(!config.channels.is_empty(), "No channels configured");
-  let status = tokio::time::timeout(Duration::from_secs(3), query_status_via_ipc(&config_path))
+  if config.channels.is_empty() {
+    ui::warn("No channels configured.");
+    return Ok(());
+  }
+  let port = daemon::read_port(&config_path)?
+    .context("Cannot verify channels without live service status")?;
+  // A stale IPC file must not direct a status request to a configured listener.
+  anyhow::ensure!(
+    !config
+      .channels
+      .iter()
+      .filter_map(|c| c.listener())
+      .any(|local| {
+        local.port == port
+          && local.unix_path().is_none()
+          && local.host.parse::<std::net::IpAddr>().map_or(true, |ip| {
+            ip.is_unspecified() || ip.to_canonical() == std::net::Ipv4Addr::LOCALHOST
+          })
+      }),
+    "IPC port overlaps a configured local listener"
+  );
+  let mut status = tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
     .await
     .context("Timed out waiting for service status")?
     .context("Cannot verify channels without live service status")?;
@@ -1020,7 +1047,7 @@ async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
 
   let mut failed = 0;
   for conn in &config.channels {
-    match check_channel(conn, &status.channels).await {
+    match check_channel(conn, &mut status.channels).await {
       Ok(message) => ui::success(format!("{} — {message}", conn.name)),
       Err(error) => {
         ui::fail(format!("{} — {error:#}", conn.name));
@@ -1054,6 +1081,27 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn matches_legacy_ipv6_status_endpoints() {
+    let config: config::ConnectionConfig = toml::from_str(
+      r#"
+name="db"
+hostname="db-server"
+direction="local->remote"
+local="[::1]:3306"
+remote="db.internal:3306"
+"#,
+    )
+    .unwrap();
+    let mut row = ch("db", ChannelHealth::Connected);
+    row.local = "::1:3306".into();
+    assert!(matches_channel(&config, &row));
+    row.local = "[::1]:3306".into();
+    assert!(matches_channel(&config, &row));
+    row.local = "::1:3307".into();
+    assert!(!matches_channel(&config, &row));
   }
 
   fn round_trip(status: ServiceStatus) -> ServiceStatus {

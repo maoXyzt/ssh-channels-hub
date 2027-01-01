@@ -81,6 +81,11 @@ remote = "1080"
       let output = f.run(&config, Some(&status)).await;
       assert!(output.status.success(), "{output:?}");
       assert!(String::from_utf8_lossy(&output.stdout).contains("remote listener registered"));
+      let duplicate = format!(
+        "{config}\n[[channels]]\n{}",
+        config.split_once("[[channels]]").unwrap().1
+      );
+      assert!(!f.run(&duplicate, Some(&status)).await.status.success());
     }
   }
 }
@@ -101,21 +106,38 @@ remote="127.0.0.1:5432""#,
   let status = format!("state='Running'\n{config}\nhealth='Connected'");
   let failed = status.replace("Connected", "Reconnecting");
   let stale = status.replace("5432", "5433");
-  for response in [None, Some(failed.as_str()), Some(stale.as_str())] {
+  let ambiguous = format!("{status}\n{config}\nhealth='Connected'");
+  for response in [
+    None,
+    Some(failed.as_str()),
+    Some(stale.as_str()),
+    Some(ambiguous.as_str()),
+  ] {
     let output = f.run(&config, response).await;
     assert!(!output.status.success(), "{output:?}");
   }
+  fs::write(
+    f.0.join("ssh-channels-hub.port"),
+    listener.local_addr().unwrap().port().to_string(),
+  )
+  .unwrap();
+  let collision = f.run(&config, None).await;
+  assert!(String::from_utf8_lossy(&collision.stderr).contains("overlaps"));
   let output = f.run(&config, Some(&status)).await;
   assert!(output.status.success(), "{output:?}");
   let text = String::from_utf8_lossy(&output.stdout);
   assert!(text.contains("listener accepted") && !text.contains("tunnel working"));
-  let listener = listener.into_std().unwrap();
-  let (mut client, _) = listener.accept().unwrap();
-  client.set_nonblocking(false).unwrap();
-  client
-    .set_read_timeout(Some(Duration::from_secs(2)))
+  let (mut client, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+    .await
+    .unwrap()
     .unwrap();
-  assert_eq!(std::io::Read::read(&mut client, &mut [0; 1]).unwrap(), 0);
+  let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut [0; 1]))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(n, 0);
+  // The child has exited. A second connection would already be queued.
+  let listener = listener.into_std().unwrap();
   assert_eq!(
     listener.accept().unwrap_err().kind(),
     std::io::ErrorKind::WouldBlock

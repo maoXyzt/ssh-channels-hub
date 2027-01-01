@@ -55,18 +55,23 @@ pub async fn check_ports(endpoints: &[(String, u16)]) -> Result<Vec<(String, u16
 
 /// A connect-only listener check. No application data is sent.
 pub async fn test_port_connection(host: &str, port: u16) -> Result<bool> {
-  let target = match host.parse::<std::net::IpAddr>() {
-    Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
-    Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
-    _ => host,
-  };
+  let target = probe_host(host);
   Ok(matches!(
     timeout(Duration::from_secs(2), TcpStream::connect((target, port))).await,
     Ok(Ok(_))
   ))
 }
 
+fn probe_host(host: &str) -> &str {
+  match host.parse::<std::net::IpAddr>() {
+    Ok(std::net::IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1",
+    Ok(std::net::IpAddr::V6(ip)) if ip.is_unspecified() => "::1",
+    _ => host,
+  }
+}
+
 /// Compatibility alias. A successful connection does not verify the SSH route.
+#[allow(dead_code)] // Public library API, unused by the CLI.
 pub async fn test_tunnel_connection(host: &str, port: u16) -> Result<bool> {
   test_port_connection(host, port).await
 }
@@ -74,6 +79,13 @@ pub async fn test_tunnel_connection(host: &str, port: u16) -> Result<bool> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn probes_wildcard_listeners_on_loopback() {
+    assert_eq!(probe_host("0.0.0.0"), "127.0.0.1");
+    assert_eq!(probe_host("::"), "::1");
+    assert_eq!(probe_host("2001:db8::1"), "2001:db8::1");
+  }
 
   #[tokio::test]
   async fn test_port_check() {
