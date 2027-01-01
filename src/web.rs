@@ -424,6 +424,44 @@ mod tests {
   use crate::service::{ChannelStatus, ServiceStatus};
 
   #[test]
+  fn assigned_ports_replace_only_the_listener_side() {
+    for direction in [Direction::LocalToRemote, Direction::RemoteToLocal] {
+      let direct = direction == Direction::LocalToRemote;
+      let status = ServiceStatus {
+        state: ServiceState::Running,
+        channels: vec![ChannelStatus {
+          listener: Some(crate::config::Endpoint::tcp("127.0.0.1", 4321)),
+          session: None,
+          name: "dynamic".into(),
+          hostname: "server".into(),
+          mode: ChannelMode::Tcp,
+          direction,
+          local: if direct {
+            "127.0.0.1:0"
+          } else {
+            "127.0.0.1:3000"
+          }
+          .into(),
+          remote: if direct { "server:80" } else { "127.0.0.1:0" }.into(),
+          health: ChannelHealth::Connected,
+        }],
+      };
+      let page = render(
+        &status,
+        &PageContext {
+          config_path: "config.toml".into(),
+          ssh_config_path: "hosts".into(),
+        },
+      );
+      assert!(page.contains("<code>127.0.0.1:4321</code>"));
+      assert!(!page.contains("127.0.0.1:0"));
+      assert_eq!(page.contains("requested host"), !direct);
+      assert_eq!(page.contains(r#"href="http://127.0.0.1:4321""#), direct);
+      assert_eq!(page.contains(r#"href="http://127.0.0.1:3000""#), !direct);
+    }
+  }
+
+  #[test]
   fn renders_escaped_channels_and_links_both_directions_to_local() {
     let status = ServiceStatus {
       state: ServiceState::Running,

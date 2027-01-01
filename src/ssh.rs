@@ -807,7 +807,7 @@ impl SshManager {
           }
       ) {
         match register_reverse(&mut session, config, has_ever_connected).await {
-          Ok(route) => pending.push((route, channel_health, has_ever_connected)),
+          Ok(route) => pending.push((route, channel_health)),
           Err(error) if !error.is_retryable() => {
             error!(channel = %config.name, error = ?error, "Remote forward disabled");
             set_health(
@@ -1132,6 +1132,9 @@ async fn register_reverse(
       .filter(|p| *p != 0)
       .ok_or_else(|| AppError::SshChannel(format!("Invalid remote listener port: {port}")))?;
   }
+  // Remember server acceptance even if a later registration aborts setup.
+  // Dispatch eligibility is checked separately when the table is complete.
+  has_ever_connected.store(true, Ordering::Relaxed);
   Ok(RegisteredRoute {
     bind,
     bound,
@@ -1150,13 +1153,13 @@ struct RegisteredRoute {
 
 // Forwarded connections are keyed only by port or path. Publish the complete
 // table at once so even early opens cannot reach an ambiguous destination.
-fn finalize_routes(pending: Vec<(RegisteredRoute, &ChannelCell, &AtomicBool)>) -> ReverseRoutes {
+fn finalize_routes(pending: Vec<(RegisteredRoute, &ChannelCell)>) -> ReverseRoutes {
   let mut counts = HashMap::new();
-  for (route, _, _) in &pending {
+  for (route, _) in &pending {
     *counts.entry(route.bind.clone()).or_insert(0usize) += 1;
   }
   let mut routes = HashMap::new();
-  for (route, health, connected) in pending {
+  for (route, health) in pending {
     let RegisteredRoute {
       bind,
       bound,
@@ -1173,7 +1176,6 @@ fn finalize_routes(pending: Vec<(RegisteredRoute, &ChannelCell, &AtomicBool)>) -
     }
     info!(channel = %destination.channel_name, %bound, local = %destination.local_addr(), "Remote forward active");
     routes.insert(bind, destination);
-    connected.store(true, Ordering::Relaxed);
     publish_listener(health, bound);
   }
   routes
@@ -1821,7 +1823,6 @@ mod tests {
       ChannelCell::default(),
       ChannelCell::default(),
     ];
-    let flags = [const { AtomicBool::new(false) }; 3];
     let routes = finalize_routes(
       [("localhost", 9001), ("::1", 9001), ("localhost", 9002)]
         .into_iter()
@@ -1837,16 +1838,14 @@ mod tests {
               },
             },
             &cells[i],
-            &flags[i],
           )
         })
         .collect(),
     );
     assert_eq!(routes.len(), 1);
     assert!(routes.contains_key(&ReverseBind::Tcp(9002)));
-    for i in 0..3 {
-      assert_eq!(cells[i].lock().unwrap().listener.is_some(), i == 2);
-      assert_eq!(flags[i].load(Ordering::Relaxed), i == 2);
+    for (i, cell) in cells.iter().enumerate() {
+      assert_eq!(cell.lock().unwrap().listener.is_some(), i == 2);
     }
   }
 
