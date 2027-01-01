@@ -89,7 +89,7 @@ Load config.toml
 | `local->remote` | Accept TCP or Unix connections | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | Dial the fixed target or handle a proxy request | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-Reverse dispatch keys are TCP ports or exact socket paths. A denied Unix registration disables that route even after reconnect. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
+Reverse dispatch keys are TCP ports or exact socket paths. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
 
 Both directions copy data asynchronously in both directions in the default TCP
 mode. A reverse forward in `http-gateway` mode instead passes the SSH stream to
@@ -236,7 +236,7 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 | `local->remote` | 接受 TCP 或 Unix 连接 | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | 连接固定目标或处理代理请求 | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-反向路由按 TCP 端口或精确套接字路径分流。Unix 监听注册遭拒时只停用该通道，重连时也一样。此前成功的 TCP 监听再次注册被拒时可能触发会话恢复。只有固定转发支持 Unix 端点。
+反向路由按 TCP 端口或精确套接字路径分流。Unix 监听注册被拒时，该通道在当前会话中标为失败，即使在重连期间也不会因此触发会话恢复。下次建立新会话时会重新尝试注册。此前成功的 TCP 监听再次注册被拒时可能触发会话恢复。只有固定转发支持 Unix 端点。
 
 默认 TCP 模式下，两种方向都以异步方式双向复制数据。`http-gateway` 模式的
 反向转发会把 SSH stream 交给 `http_gateway.rs`，由其向固定 HTTPS 上游代理

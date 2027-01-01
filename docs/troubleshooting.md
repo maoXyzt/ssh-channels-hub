@@ -8,7 +8,7 @@
 
 #### Missing host key
 
-Use the SSH alias from the channel. For example, run `ssh bastion`, log out, then run `ssh inner-db` for the target behind it. Confirm **each** displayed fingerprint through a trusted channel before accepting it. The hub reads `~/.ssh/known_hosts`. A custom SSH config does not change that path.
+Use the SSH alias from the channel. For example, run `ssh bastion`, log out, then run `ssh inner-db` for the target behind it. Confirm **each** displayed fingerprint through a trusted channel before accepting it. The hub reads `~/.ssh/known_hosts`. If the aliases live in a custom SSH config, pass the same file to [OpenSSH](https://man.openbsd.org/ssh.1#F) with `ssh -F FILE bastion` and `ssh -F FILE inner-db`. Replace `FILE` with the path from `ssh_config`. If OpenSSH stores keys elsewhere, make sure the verified entries also exist in the hub’s file.
 
 A scan only collects keys. Verify the exact keys before installing them. See the [OpenSSH keyscan manual](https://man.openbsd.org/ssh-keyscan.1). Recheck the affected route after restarting the service.
 
@@ -59,7 +59,7 @@ Check the destination from the machine that dials it. For `local->remote` this i
 
 - For a **local listener**, check the parent with `ls -ld /home/alice/private`. Use a private directory owned by the hub user (mode `0700`) and a free filename. Use a short absolute path. Outside macOS, check that `/proc/self/fd` is accessible.
 - For a **remote socket**, check [AllowStreamLocalForwarding](https://man.openbsd.org/sshd_config.5#AllowStreamLocalForwarding) and the SSH account's access. A forward to a server socket needs `local` or `yes`. A server socket listener needs `remote` or `yes`.
-- For **address in use**, check the listener owner and any running services before removing a confirmed stale socket. The hub never removes remote files. A denied remote socket registration disables that route even after reconnect. Fix the cause and restart.
+- For **address in use**, check the listener owner and any running services before removing a confirmed stale socket. The hub never removes remote files. A denied socket registration fails the channel for this session without triggering a reconnect. The next session retries it. After fixing the cause, restart to retry immediately.
 
 ### `400 The plain HTTP request was sent to HTTPS port`
 
@@ -116,7 +116,7 @@ Detailed validation messages are listed in the
 
 #### 缺少主机密钥记录
 
-使用配置中的 SSH 别名。经过跳板时先运行 `ssh bastion`，退出后再运行 `ssh inner-db` 登录目标机。分别通过可信渠道核对指纹，确认一致后再接受。Hub 读取 `~/.ssh/known_hosts`，指定其他 SSH 配置文件不会改变该路径。
+使用配置中的 SSH 别名。经过跳板时先运行 `ssh bastion`，退出后再运行 `ssh inner-db` 登录目标机。分别通过可信渠道核对指纹，确认一致后再接受。Hub 读取 `~/.ssh/known_hosts`，指定其他 SSH 配置文件不会改变该路径。若别名定义在自选文件中，用 [OpenSSH 的 -F 选项](https://man.openbsd.org/ssh.1#F) 分别运行 `ssh -F FILE bastion` 和 `ssh -F FILE inner-db`。将 `FILE` 替换为 `ssh_config` 指向的文件。如果 OpenSSH 将密钥保存在其他位置，确认已核验的记录也存在于 Hub 读取的文件中。
 
 扫描只能收集密钥，写入前要逐一验证收集到的密钥。参见 [OpenSSH 密钥扫描手册](https://man.openbsd.org/ssh-keyscan.1)。重启服务后再检查受影响的路由。
 
@@ -164,7 +164,7 @@ Detailed validation messages are listed in the
 
 - **本机监听**。用 `ls -ld /home/alice/private` 检查父目录。目录需归运行用户所有，权限为 `0700`，路径应简短、绝对且未被占用。macOS 以外的 Unix 系统还要确认 `/proc/self/fd` 可访问。
 - **远端套接字**。检查 [AllowStreamLocalForwarding](https://man.openbsd.org/sshd_config.5#AllowStreamLocalForwarding) 和 SSH 用户的文件访问权限。正向连接远端套接字需要 `local` 或 `yes`，反向监听远端套接字需要 `remote` 或 `yes`。
-- **路径已占用**。先检查文件所有者和运行中的服务，确认是残留套接字后再清理。Hub 不会删除远端文件。远端监听注册被拒后，该通道会停用，重连时遭拒也一样。解决原因后重启服务。
+- **路径已占用**。先检查文件所有者和运行中的服务，确认是残留套接字后再清理。Hub 不会删除远端文件。远端套接字注册被拒后，该通道在本次会话中失败，不会因此触发重连。下一次建连时会重新注册。修复后可重启服务立即重试。
 
 ### `400 The plain HTTP request was sent to HTTPS port`
 

@@ -1,8 +1,9 @@
 # SSH Channels Hub configuration
 #
 # Host info (HostName / User / Port / IdentityFile) is read from ~/.ssh/config.
-# Copy to a fresh directory and replace example-server / example-server2 with
-# your own Host aliases. Remove the channels you do not need.
+# Copy this file as config.toml in a fresh directory. In that directory,
+# replace example-server and example-server2 with your own Host aliases
+# and remove the channels you do not need.
 # Validate before starting: ssh-channels-hub validate config.toml
 # Keep credentials private. Never commit a populated copy.
 # This file defines:
@@ -59,7 +60,8 @@ direction = "local->remote"
 local     = "127.0.0.1:18080"   # for LAN access see examples/lan-sharing.toml
 remote    = "127.0.0.1:80"
 
-# Fixed forwards also accept unix:/absolute/path on either or both sides.
+# Fixed forwards accept unix:/absolute/path. Local sockets require Unix.
+# Remote sockets require server support for SSH streamlocal forwarding.
 # Local Unix listeners require a private directory (0700) and a free path.
 # See examples/unix-sockets.toml and examples/unix-local.toml.
 

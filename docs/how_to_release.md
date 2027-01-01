@@ -114,14 +114,16 @@ pushes skip it; release tag pushes run the actual publish job.
 
 #### 4.1 Switch to the release branch
 
-Project releases are made from `main`. `cargo-release` 1.1.2 does not enforce
-this by default, so switch branches explicitly:
+Merge the PRs intended for this release into `main` before continuing. Update the local branch and inspect the commits since the last release. Replace `v0.8.0` below with the previous release tag.
 
 ```bash
 git switch main
 git pull --ff-only --prune
 git status --short --branch
+git log --oneline v0.8.0..HEAD
 ```
+
+Confirm that the working tree is clean, `main` matches `origin/main` and the log includes every intended merge or squash commit before tagging.
 
 #### 4.2 Preview the release
 
@@ -172,7 +174,7 @@ crates.io versions are immutable. Bump to a new version. Check GitHub and PyPI i
 
 #### `verify-tag` fails
 
-Check the manifest at the tagged commit and compare it with the tag. Replace the example version with the failing tag. Verify the release and both registries before deciding how to recover. Preserve published tags. If any artifact shipped, follow section 4 with a fresh version.
+Check the manifest at the tagged commit and compare it with the tag. Replace the example version with the failing tag. Verify the release and both registries before deciding how to recover. Preserve published tags. If any artifact shipped, follow section 4 with a fresh version. If nothing shipped, leave the mismatched tag untouched and choose a higher unused version for the retry. Check that the preview in section 4.2 proposes a new tag and that the version is free in both registries.
 
 ```bash
 git show v0.2.1:Cargo.toml | grep '^version'
@@ -208,7 +210,9 @@ cargo yank --version 0.2.1
 # cargo yank --version 0.2.1 --undo
 ```
 
-Handle PyPI separately on its project page. Mark the affected GitHub Release with the reason for withdrawal and a replacement version when available.
+On the [PyPI releases page](https://pypi.org/manage/project/ssh-channels-hub/releases/), select **Options → Yank** for the affected version, give the reason and confirm. See [PyPI yanking](https://docs.pypi.org/project-management/yanking/).
+
+Keep the Git tag. [Edit the GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#editing-a-release) to describe the withdrawal and link the replacement. Mark the replacement as latest. If there is no replacement yet, mark the withdrawn release as a pre-release. Verify that it no longer carries the Latest label.
 
 ## 中文
 
@@ -316,13 +320,16 @@ CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过�
 
 #### 4.1 切换到发版分支
 
-项目约定从 `main` 发版。`cargo-release` 1.1.2 默认不强制发版分支，因此需手动切换:
+先将本次发版所需的 PR 合并到 `main`，再同步本地分支并检查自上次发版以来的提交。将下方 `v0.8.0` 替换为上次发布的标签。
 
 ```bash
 git switch main
 git pull --ff-only --prune
 git status --short --branch
+git log --oneline v0.8.0..HEAD
 ```
+
+打标签前，确认工作区干净、`main` 与 `origin/main` 一致，且日志包含每个预期的合并或 squash 提交。
 
 #### 4.2 干跑确认
 
@@ -385,7 +392,7 @@ crates.io 上的同版本不能覆盖。先核对 GitHub 和 PyPI 是否已部�
 
 #### CI `verify-tag` job 失败
 
-检查标签所指提交的版本号。将示例版本替换为出错的标签。先核对 GitHub Release、crates.io 和 PyPI 的实际发布状态。保留已发布的标签。若任一产物已发布，按第 4 节使用新版本号。
+检查标签所指提交的版本号。将示例版本替换为出错的标签。先核对 GitHub Release、crates.io 和 PyPI 的实际发布状态。保留已发布的标签。若任一产物已发布，按第 4 节使用新版本号。若尚无产物发布，保留错误标签，选择更高且未占用的版本重试。按第 4.2 节预览，确认会创建新标签，并核对两个包仓库都未使用该版本。
 
 ```bash
 git show v0.2.1:Cargo.toml | grep '^version'
@@ -417,6 +424,6 @@ cargo yank --version 0.2.1
 # cargo yank --version 0.2.1 --undo   # 反悔
 ```
 
-PyPI 版本也不能覆盖；需要撤回时在 PyPI 版本页面执行 yank。
+在 [PyPI 版本管理页](https://pypi.org/manage/project/ssh-channels-hub/releases/) 找到受影响的版本，选择 **Options → Yank**，填写原因并确认。参见 [PyPI 撤回说明](https://docs.pypi.org/project-management/yanking/)。
 
-在 GitHub Release 标注撤回原因和可替代版本。
+保留 Git 标签。[编辑 GitHub Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#editing-a-release)，写明撤回原因并链接到替代版本。将替代版本设为最新版本。暂无替代版本时，将撤回版本标记为预发布。确认撤回版本已不再显示 Latest 标记。
