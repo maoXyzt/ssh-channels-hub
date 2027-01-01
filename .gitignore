@@ -91,3 +91,4 @@ config.toml
 # Run files
 *.pid
 *.port
+ssh-channels-hub.lock

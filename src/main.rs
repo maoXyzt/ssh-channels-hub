@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod daemon;
 mod error;
 mod host_check;
 mod http_gateway;
@@ -21,11 +22,9 @@ use port_check::{test_port_connection, test_tunnel_connection};
 use service::{ServiceManager, ServiceState};
 use ssh_config::{default_ssh_config_path, parse_ssh_config};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+
 use std::sync::Arc;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -33,8 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
 
-#[tokio::main]
-async fn main() -> AnyhowResult<()> {
+fn main() -> AnyhowResult<()> {
   let cli = Cli::parse();
 
   // Honor --no-color (NO_COLOR env var is already respected by owo-colors).
@@ -48,6 +46,16 @@ async fn main() -> AnyhowResult<()> {
   // Determine config path
   let config_path = cli.config.clone().unwrap_or_else(AppConfig::default_path);
 
+  let _instance = if matches!(cli.command, Commands::Start { daemon: false }) {
+    Some(daemon::Instance::acquire(&config_path)?)
+  } else {
+    None
+  };
+  run(cli, config_path)
+}
+
+#[tokio::main]
+async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
   // Handle commands
   match cli.command {
     Commands::Start { daemon } => {
@@ -81,45 +89,11 @@ async fn main() -> AnyhowResult<()> {
   Ok(())
 }
 
-/// Spawn a detached child process that runs the service (foreground mode). Parent exits immediately.
 async fn spawn_daemon(config_path: &Path, debug: bool) -> AnyhowResult<()> {
-  let config = AppConfig::from_file(config_path).context("Failed to load configuration")?;
-  config
-    .checked_web_port()
-    .context("Failed local listener validation")?;
-  let web_enabled = config.web.enabled;
-  if web_enabled {
-    let _ = std::fs::remove_file(web_port_file_path(config_path));
-  }
-  let exe = std::env::current_exe().context("Get current executable")?;
-  let mut cmd = Command::new(&exe);
-  cmd
-    .arg("start")
-    .arg("--config")
-    .arg(config_path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-  if debug {
-    cmd.arg("--debug");
-  }
-
-  #[cfg(windows)]
-  {
-    // DETACHED_PROCESS = 8: child has no console and survives parent exit
-    const DETACHED_PROCESS: u32 = 0x00000008;
-    cmd.creation_flags(DETACHED_PROCESS);
-  }
-
-  cmd.spawn().context("Spawn daemon process")?;
-
-  tokio::time::sleep(Duration::from_millis(800)).await;
+  daemon::spawn(config_path, debug).await?;
   ui::success("Service started in daemon mode");
-  if web_enabled {
-    match wait_for_web_port(config_path).await {
-      Ok(port) => ui::web_address(format!("http://127.0.0.1:{}", port)),
-      Err(error) => ui::warn(format!("Web status address unavailable: {}", error)),
-    }
+  if let Ok(port) = read_web_port(config_path) {
+    ui::web_address(format!("http://127.0.0.1:{port}"));
   }
   ui::daemon_commands();
   Ok(())
@@ -202,7 +176,7 @@ async fn handle_start(
   };
 
   // Start IPC listener so "status" command can query this process
-  let port = start_ipc_listener(&config_path, Arc::clone(&service_manager), cancel.clone())
+  let port = start_ipc_listener(Arc::clone(&service_manager), cancel.clone())
     .await
     .context("Failed to start IPC listener for status queries")?;
   write_pid_file(&pid_file_path(&config_path)).context("Write PID file")?;
@@ -223,6 +197,8 @@ async fn handle_start(
   ui::hint("Use `ssh-channels-hub start -D` to run in daemon mode.");
   println!();
 
+  write_port_file(&port_file_path(&config_path), port)?;
+  daemon::ready()?;
   tokio::select! {
       _ = tokio::signal::ctrl_c() => {}
       _ = cancel.cancelled() => {}
@@ -232,7 +208,6 @@ async fn handle_start(
   ui::step("Shutdown signal received, stopping service...");
 
   cancel.cancel();
-  let _ = remove_run_files(&config_path);
   service_manager
     .stop()
     .await
@@ -287,29 +262,6 @@ fn read_web_port(config_path: &Path) -> AnyhowResult<u16> {
     .trim()
     .parse()
     .context("Parse Web port file")
-}
-
-async fn wait_for_web_port(config_path: &Path) -> AnyhowResult<u16> {
-  for _ in 0..20 {
-    if let Ok(port) = read_web_port(config_path) {
-      return Ok(port);
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-  }
-  read_web_port(config_path)
-}
-
-fn remove_run_files(config_path: &Path) -> AnyhowResult<()> {
-  for path in [
-    pid_file_path(config_path),
-    port_file_path(config_path),
-    web_port_file_path(config_path),
-  ] {
-    if path.exists() {
-      let _ = std::fs::remove_file(&path);
-    }
-  }
-  Ok(())
 }
 
 /// Wire format for the IPC `status` reply. Distinct from `ServiceStatus` so
@@ -420,7 +372,6 @@ fn status_to_toml(status: &service::ServiceStatus) -> String {
 
 /// Bind TCP on 127.0.0.1:0, write port to file, spawn task that accepts connections and responds with current status.
 async fn start_ipc_listener(
-  config_path: &Path,
   service_manager: Arc<ServiceManager>,
   cancel: CancellationToken,
 ) -> AnyhowResult<u16> {
@@ -431,9 +382,6 @@ async fn start_ipc_listener(
     .local_addr()
     .context("Get IPC listener port")?
     .port();
-  write_port_file(&port_file_path(config_path), port)?;
-
-  let config_path = config_path.to_path_buf();
 
   tokio::spawn(async move {
     loop {
@@ -463,7 +411,6 @@ async fn start_ipc_listener(
           }
       }
     }
-    let _ = remove_run_files(&config_path);
   });
 
   Ok(port)
@@ -494,9 +441,9 @@ async fn handle_ipc_connection(
 ) -> AnyhowResult<()> {
   let cmd = read_line_async(&mut stream).await?.trim().to_lowercase();
   if cmd == "stop" {
+    let reply = stream.write_all(b"ok\n").await;
     shutdown.cancel();
-    stream.write_all(b"ok\n").await?;
-    stream.shutdown().await?;
+    reply?;
     return Ok(());
   }
   let status = service_manager.status().await;
@@ -560,60 +507,35 @@ async fn send_stop_via_ipc(config_path: &Path) -> AnyhowResult<()> {
     .context("Connect to service (is it running?)")?;
   stream.write_all(b"stop\n").await?;
   stream.shutdown().await?;
-  let mut buf = vec![0u8; 8];
-  let _ = stream.read(&mut buf).await;
+  let mut reply = [0; 3];
+  stream
+    .read_exact(&mut reply)
+    .await
+    .context("Read shutdown acknowledgment")?;
+  anyhow::ensure!(&reply == b"ok\n", "Invalid shutdown acknowledgment");
   Ok(())
 }
 
-/// Handle stop command: send "stop" via IPC so daemon exits, then remove run files.
 async fn handle_stop(config_path: PathBuf) -> AnyhowResult<()> {
   ui::header("🛑", "Stopping ssh-channels-hub");
-
-  let mut signalled = false;
-  if port_file_path(&config_path).exists() {
-    match send_stop_via_ipc(&config_path).await {
-      Ok(()) => {
-        ui::step("Sent stop signal to the running service.");
-        signalled = true;
-        tokio::time::sleep(Duration::from_millis(600)).await;
-      }
-      Err(e) => {
-        ui::warn(format!("Could not reach service via IPC: {}", e));
-      }
-    }
-  } else {
-    ui::info("No PID/port file found — service may not be running.");
-  }
-
-  remove_run_files(&config_path).context("Remove run files")?;
-  if signalled {
-    ui::success("Service stopped.");
-  } else {
-    ui::success("Run files cleaned up.");
-  }
+  daemon::stop(&config_path).await?;
+  ui::success("Service stopped.");
   Ok(())
 }
 
-/// Handle restart command: stop running service via IPC (if any), then start as daemon.
-async fn handle_restart(config_path: std::path::PathBuf, debug: bool) -> AnyhowResult<()> {
+async fn handle_restart(config_path: PathBuf, debug: bool) -> AnyhowResult<()> {
   ui::header("🔄", "Restarting ssh-channels-hub");
-
-  if port_file_path(&config_path).exists() {
-    match send_stop_via_ipc(&config_path).await {
-      Ok(()) => {
-        ui::step("Stopping the running service…");
-        tokio::time::sleep(Duration::from_millis(700)).await;
-      }
-      Err(e) => {
-        debug!("No running service or IPC failed: {}", e);
-        ui::info("No running service detected, starting fresh.");
-      }
-    }
-    let _ = remove_run_files(&config_path);
-  } else {
-    ui::info("No running service detected, starting fresh.");
-  }
-
+  let config = AppConfig::from_file(&config_path)?;
+  config.checked_web_port()?;
+  let channels = config.build_channels()?;
+  let preflight = config::check_jump_preflight(&channels, None);
+  anyhow::ensure!(
+    preflight.errors.is_empty(),
+    "{}",
+    preflight.errors.join(", ")
+  );
+  service::group_channels(channels)?;
+  daemon::stop(&config_path).await?;
   ui::step("Spawning service in daemon mode…");
   spawn_daemon(&config_path, debug)
     .await

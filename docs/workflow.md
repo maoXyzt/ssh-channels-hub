@@ -29,18 +29,18 @@ Load and resolve configuration
   -> start the optional Web page, then IPC
   -> write runtime PID and port files
   -> wait for Ctrl+C or IPC stop
-  -> cancel the service, remove runtime files, and stop managers
+  -> cancel the service, stop managers and clean up runtime files
 ```
 
-SSH setup runs asynchronously. Check `status` for each channel after startup. A Unix bind error can leave sibling routes running. The daemon child redirects standard streams to null. Use `start --debug` in the foreground for diagnostics.
+SSH setup runs asynchronously. Check `status` for each channel after startup. A Unix bind error can leave sibling routes running. The detached child signals readiness through a private stderr pipe after publishing the IPC port. Startup errors reach the parent. The startup handshake times out after 15 seconds. Use `start --debug` in the foreground for diagnostics.
 
 #### `stop`
 
-The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. After a successful signal it pauses briefly, then removes runtime files. Stale files are also cleared if IPC fails. A reply acknowledges the request. The worker may still be closing listeners.
+The client reads `ssh-channels-hub.port` next to the config and requests cancellation over loopback TCP. The client checks the acknowledgment and waits for runtime file cleanup and the directory lock to be released. Shutdown has a 15-second deadline. A refused connection permits stale file cleanup only when the directory is unlocked.
 
 #### `restart`
 
-The client requests shutdown if the port file exists, cleans run files and launches a detached instance. Use a separate directory per concurrent instance because filenames are fixed. When shutdown is slow, verify the old process has released its listeners before starting another instance.
+The client checks the config, SSH aliases, jump prerequisites and route conflicts before stopping the old service. It waits for shutdown before launching the replacement. Runtime failures such as occupied ports can still prevent startup. Use separate directories for concurrent instances. The empty `ssh-channels-hub.lock` file stays in place even when unlocked.
 
 #### `status`
 
@@ -146,11 +146,11 @@ aggregates snapshots for two consumers:
 ```text
 Ctrl+C or IPC stop
   -> cancel the service token
-  -> remove PID, IPC-port, and Web-port files
   -> stop each SshManager
   -> cancel listeners and forwarding tasks
   -> await local socket file cleanup and close SSH sessions
   -> mark channels Stopped
+  -> remove PID, IPC-port, and Web-port files
 ```
 
 ### 8. Concurrency and error boundaries
@@ -188,18 +188,18 @@ Ctrl+C or IPC stop
   -> 按需启动 Web 状态页，然后启动 IPC
   -> 写入 PID 和端口运行时文件
   -> 等待 Ctrl+C 或 IPC stop
-  -> 取消服务、删除运行时文件并停止 managers
+  -> 取消服务、停止 managers 并清理运行时文件
 ```
 
-SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监听失败时，其他通道仍可运行。后台进程的标准流被重定向到空设备，排查时请在前台运行 `start --debug`。
+SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监听失败时，其他通道仍可运行。后台进程写入 IPC 端口后通过专用标准错误管道向父进程报告就绪，启动失败时返回错误。父进程最多等待 15 秒。排查时请在前台运行 `start --debug`。
 
 #### `stop`
 
-客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。发送成功后短暂等待并移除运行文件。IPC 失败也会清理陈旧文件。收到应答时，后台任务可能仍在关闭监听器。
+客户端读取配置旁的 `ssh-channels-hub.port`，通过回环 TCP 发送停止请求。客户端核对回执，等待运行文件清理及目录锁释放，最多等待 15 秒。连接被拒且目录未锁定时才能清理残留文件。
 
 #### `restart`
 
-端口文件存在时先请求停止，清理运行文件后启动新的后台实例。文件名固定，并行实例应使用不同目录。退出较慢时，请先确认旧进程已释放监听器再启动新实例。
+客户端先检查配置、SSH 别名、跳板环境及路由冲突。旧服务关闭后才启动新实例。端口被占用等运行时问题仍可能导致启动失败。并行实例应使用不同目录。空文件 `ssh-channels-hub.lock` 在锁释放后仍保留。
 
 #### `status`
 
@@ -292,11 +292,11 @@ jitter 指数退避继续恢复；session 成功后两层状态都会重置。
 ```text
 Ctrl+C 或 IPC stop
   -> 取消 service token
-  -> 删除 PID、IPC 端口和 Web 端口文件
   -> 停止每个 SshManager
   -> 取消 listener 和转发任务
   -> 等待本机套接字文件清理并关闭 SSH session
   -> 将 channels 标记为 Stopped
+  -> 删除 PID、IPC 端口和 Web 端口文件
 ```
 
 ### 8. 并发与错误边界
