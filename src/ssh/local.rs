@@ -96,7 +96,13 @@ mod unix {
   use std::{
     fs::File,
     io,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::{
+      fd::AsRawFd,
+      unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        net::UnixListener as StdListener,
+      },
+    },
     path::Path,
   };
   use tokio::net::UnixListener;
@@ -126,8 +132,37 @@ mod unix {
     }
   }
 
+  // Never re-resolve the configured parent between validation and bind.
+  #[cfg(not(target_os = "macos"))]
+  fn bind_at(dir: &File, name: &str) -> io::Result<StdListener> {
+    StdListener::bind(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
+  }
+
+  #[cfg(target_os = "macos")]
+  fn bind_at(dir: &File, name: &str) -> io::Result<StdListener> {
+    // Darwin has no /proc/self/fd. A fresh thread confines the directory
+    // change to this bind, including on errors. Never change the process cwd.
+    unsafe extern "C" {
+      fn pthread_fchdir_np(fd: nix::libc::c_int) -> nix::libc::c_int;
+    }
+    std::thread::scope(|scope| {
+      std::thread::Builder::new()
+        .spawn_scoped(scope, || {
+          // SAFETY: dir is an open directory borrowed for the scoped thread's
+          // lifetime. pthread_fchdir_np affects only this short-lived thread.
+          if unsafe { pthread_fchdir_np(dir.as_raw_fd()) } != 0 {
+            return Err(io::Error::last_os_error());
+          }
+          StdListener::bind(name)
+        })?
+        .join()
+        .map_err(|_| io::Error::other("socket bind thread panicked"))?
+    })
+  }
+
   pub(super) fn bind(path: &str) -> io::Result<(UnixListener, SocketFile)> {
     let path = Path::new(path);
+    std::os::unix::net::SocketAddr::from_pathname(path)?;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let name = path
       .file_name()
@@ -147,18 +182,44 @@ mod unix {
         "use a private directory owned by the current user (mode 0700) for the local listener",
       ));
     }
-    let listener = UnixListener::bind(path)?;
+    let listener = bind_at(&dir, name)?;
     let file = SocketFile {
       identity: identity(&dir, name)?,
       name: name.into(),
       dir,
     };
+    let current = stat::fstatat(nix::fcntl::AT_FDCWD, path, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    if (current.st_dev, current.st_ino) != file.identity {
+      return Err(io::Error::other("local socket path changed during bind"));
+    }
     stat::fchmodat(
       &file.dir,
       name,
       Mode::S_IRUSR | Mode::S_IWUSR,
       FchmodatFlags::NoFollowSymlink,
     )?;
-    Ok((listener, file))
+    listener.set_nonblocking(true)?;
+    Ok((UnixListener::from_std(listener)?, file))
+  }
+
+  #[test]
+  fn bind_stays_in_the_open_directory_after_replacement() {
+    use std::{fs, os::unix::fs::DirBuilderExt};
+    let root = std::env::temp_dir().join(format!("sch-bind-{}", rand::random::<u64>()));
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let parent = root.join("before");
+    let moved = root.join("after");
+    fs::create_dir(&parent).unwrap();
+    let dir = File::open(&parent).unwrap();
+    let _occupied = bind_at(&dir, "occupied").unwrap();
+    let original = identity(&dir, "occupied").unwrap();
+    fs::rename(&parent, &moved).unwrap();
+    fs::create_dir(&parent).unwrap();
+    assert!(bind_at(&dir, "occupied").is_err());
+    assert_eq!(identity(&dir, "occupied").unwrap(), original);
+    let _new = bind_at(&dir, "new").unwrap();
+    assert!(moved.join("new").exists());
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+    fs::remove_dir_all(root).unwrap();
   }
 }

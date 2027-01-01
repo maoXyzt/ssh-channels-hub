@@ -106,14 +106,14 @@ async fn unix_forwards_share_session_and_recover() {
   }
   fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
   let listener = home.join("local.sock");
+  let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let web_port = web.local_addr().unwrap().port();
   let direct_port = TcpListener::bind("127.0.0.1:0")
     .await
     .unwrap()
     .local_addr()
     .unwrap()
     .port();
-  let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let web_port = web.local_addr().unwrap().port();
   let target = UnixListener::bind(home.join("target.sock")).unwrap();
   fs::write(home.join("occupied"), "keep").unwrap();
   fs::create_dir(home.join(".ssh")).unwrap();
