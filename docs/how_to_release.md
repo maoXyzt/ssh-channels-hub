@@ -156,7 +156,7 @@ The publishing jobs run independently once their dependencies pass. Confirm the 
 [crates.io version](https://crates.io/crates/ssh-channels-hub), and the new
 [PyPI version](https://pypi.org/project/ssh-channels-hub/).
 
-If an unpublished tag lies between releases, `git-cliff --latest` can omit earlier changes. Compare the GitHub Release notes with `git log --oneline v0.2.0..v0.2.2`, substituting the last published tag and the successful retry tag. Edit the release to add any missing changes, including those up to and including the failed tag.
+For every GitHub Release, compare its notes with the full commit range. For example, run `git log --oneline v0.2.0..v0.2.2` with the previous published GitHub Release tag and the new release tag. An intervening tag can truncate `git-cliff --latest` even if only crates.io or PyPI published that version, or nothing shipped. Include changes from those tags when editing the GitHub Release to fill any gaps.
 
 ### 5. Release safeguards
 
@@ -376,7 +376,7 @@ cargo release 0.2.2 --execute
    - <https://crates.io/crates/ssh-channels-hub> 出现新版本
    - <https://pypi.org/project/ssh-channels-hub/> 出现新版本和 3 份 wheel
 
-两次发布之间若有未成功发布的标签，`git-cliff --latest` 可能漏掉较早的变更。用 `git log --oneline v0.2.0..v0.2.2` 对照 GitHub Release 说明，将两个标签分别替换为上次成功发布的标签和本次重试成功的标签。编辑发布说明，补齐遗漏的变更，包括失败标签所指提交及其之前的变更。
+每次发布 GitHub Release 都要对照完整提交范围核对说明。例如，运行 `git log --oneline v0.2.0..v0.2.2`，将两个标签分别替换为上一个已发布的 GitHub Release 标签和本次发布的标签。即使中间版本只发布到了 crates.io 或 PyPI，或完全没有发布，中间标签也可能让 `git-cliff --latest` 漏掉较早的提交。编辑 GitHub Release 说明，补齐遗漏的变更，包括这些中间版本的变更。
 
 ### 5. 防呆机制
 
