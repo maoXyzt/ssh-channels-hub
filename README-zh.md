@@ -89,7 +89,7 @@ ssh-channels-hub start -c config.toml
 
 保持前台运行，在本机另一终端执行 `ssh-channels-hub status -c config.toml`，再用 `mysql -h 127.0.0.1 -P 3306` 验证数据库连接。按 Ctrl+C 停止。如果本机已有 MySQL 占用 3306，只把 `local` 和客户端的 `-P` 改为 13306。
 
-> 从 SSH 别名生成模板可用 `ssh-channels-hub generate -o draft.toml`。输出文件会被覆盖，请使用新文件名。也可参考 [带注释的配置](./config.example.toml)。
+> 从 SSH 别名生成模板可用 `ssh-channels-hub generate -o draft.toml`。默认保护已有文件。也可参考 [带注释的配置](./config.example.toml)。
 
 ## 按场景选择配置
 
@@ -220,8 +220,8 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 | `restart` | 停止当前服务，再以 daemon 模式重新启动。 |
 | `status` | 显示服务状态、每条 channel 的实时健康状态（Connecting / Connected / Reconnecting / Failed / Stopped）、PID 和端点信息。添加 `--watch / -w` 可持续刷新，刷新间隔由 `--interval / -n` 控制（单位为秒，默认为 2）。 |
 | `test` | 通过 IPC 核对运行状态，检查本地监听和反向注册。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
-| `validate` | 根据 `~/.ssh/config` 解析每个 channel，并列出问题。 |
-| `generate -o draft.toml` | 根据 SSH 别名生成注释模板，覆盖指定文件。 |
+| `validate` | 解析通道并列出配置问题。加 `--strict` 可在有警告时返回失败。 |
+| `generate -o draft.toml` | 根据 SSH 别名生成注释模板。加 `--force` 可替换已有普通文件。 |
 | `hosts` | 扫描 SSH config alias，显示本工具是否支持每个 host。脚本使用时可添加 `--format json`。 |
 
 `start -D` 等待服务就绪，SSH 连接状态请另用 `status` 查看。`restart` 先检查配置再停止旧实例。`stop` 等待关闭完成。退出后目录锁文件会保留。

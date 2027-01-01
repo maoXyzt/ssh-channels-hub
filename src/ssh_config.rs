@@ -69,7 +69,7 @@ pub fn default_known_hosts_path() -> Option<PathBuf> {
 }
 
 /// Expand tilde (~) in path
-fn expand_tilde(path: &Path) -> Result<PathBuf> {
+pub(crate) fn expand_tilde(path: &Path) -> Result<PathBuf> {
   let path_str = path.to_string_lossy();
 
   if path_str == "~" {

@@ -90,7 +90,7 @@ ssh-channels-hub start -c config.toml
 
 Leave the foreground process running. In another local terminal, run `ssh-channels-hub status -c config.toml` and connect with `mysql -h 127.0.0.1 -P 3306`. Press Ctrl+C to stop. If MySQL already occupies port 3306 locally, change just `local` and the client’s `-P` to 13306.
 
-> To generate templates from SSH aliases, run `ssh-channels-hub generate -o draft.toml`. Choose a new filename because generation overwrites the output. See the [annotated configuration](./config.example.toml).
+> To generate templates from SSH aliases, run `ssh-channels-hub generate -o draft.toml`. Existing files are protected by default. See the [annotated configuration](./config.example.toml).
 
 ## Choose an example
 
@@ -220,8 +220,8 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 | `restart` | Stop the running service, then restart it as a daemon. |
 | `status` | Show service state, per-channel health (Connecting / Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
-| `validate` | Resolve every channel against `~/.ssh/config` and report any problems. |
-| `generate -o draft.toml` | Write commented templates from SSH aliases. This replaces the output file. |
+| `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |
+| `generate -o draft.toml` | Write commented templates from SSH aliases. Use `--force` to replace an existing regular file. |
 | `hosts` | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output. |
 
 

@@ -54,11 +54,11 @@ and previous disconnect reason.
 
 The command parses TOML, resolves every SSH alias and auth method, validates
 directions and endpoints, and performs jump-host key-file and `known_hosts`
-preflight checks without starting listeners.
+preflight checks without starting listeners. It checks reverse Unix path conflicts during route grouping. Use `validate --strict` to treat warnings as errors.
 
 #### `generate`, `hosts`, and `test`
 
-- `generate` writes commented templates and replaces its output file.
+- `generate` writes a commented template to a new file. Replacing a regular file requires `--force`.
 - `hosts` reports which aliases are supported and why.
 - `test` requires a live IPC snapshot. Each configured channel must match a connected row. Local listeners are probed without payload. Reverse channels report registration only.
 
@@ -208,11 +208,11 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 #### `validate`
 
 解析 TOML，解析每个 SSH alias 和认证方式，校验 direction 与 endpoint，并在不启动
-监听器的情况下检查跳板密钥文件和 `known_hosts`。
+监听器的情况下检查跳板密钥文件和 `known_hosts`。路由分组时检查反向 Unix 路径冲突。`validate --strict` 将警告视为错误。
 
 #### `generate`、`hosts` 和 `test`
 
-- `generate` 根据 SSH 别名生成注释模板，覆盖指定的输出文件。
+- `generate` 根据 SSH 别名生成注释模板。替换已有普通文件需加 `--force`。
 - `hosts` 报告 alias 是否受支持及原因。
 - `test` 通过 IPC 核对每条配置是否对应已连接通道。本地监听只连接、不写入数据，反向通道只检查注册状态。
 

@@ -70,12 +70,16 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Status { watch, interval } => {
       handle_status(config_path, watch, interval).await?;
     }
-    Commands::Validate { config } => {
+    Commands::Validate { config, strict } => {
       let path = config.or(Some(config_path));
-      handle_validate(path).await?;
+      handle_validate(path, strict).await?;
     }
-    Commands::Generate { ssh_config, output } => {
-      handle_generate(ssh_config, output).await?;
+    Commands::Generate {
+      ssh_config,
+      output,
+      force,
+    } => {
+      handle_generate(ssh_config, output, force).await?;
     }
     Commands::Hosts { ssh_config, format } => {
       handle_hosts(ssh_config, format).await?;
@@ -720,14 +724,14 @@ async fn handle_status(config_path: PathBuf, watch: bool, interval: u64) -> Anyh
 }
 
 /// Handle validate command
-async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResult<()> {
+async fn handle_validate(config_path: Option<PathBuf>, strict: bool) -> AnyhowResult<()> {
   let path = config_path
     .ok_or_else(|| anyhow::anyhow!("Configuration file path required for validation"))?;
 
   ui::header("🔍", "Validating configuration");
   ui::kv_dim("Config", path.display());
 
-  let config = match AppConfig::from_file(&path) {
+  let (config, warnings) = match AppConfig::load_for_validation(&path) {
     Ok(c) => c,
     Err(e) => {
       println!();
@@ -736,6 +740,9 @@ async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResul
     }
   };
 
+  for warning in &warnings {
+    ui::warn(warning);
+  }
   let web_port = match config.checked_web_port() {
     Ok(port) => port,
     Err(error) => {
@@ -771,7 +778,7 @@ async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResul
   };
 
   // ProxyJump environment checks (IdentityFile on disk, known_hosts entries).
-  // Errors fail validation; warnings are printed but pass.
+  // Strict validation also promotes warnings to errors.
   let preflight = config::check_jump_preflight(&channels, None);
 
   if !preflight.warnings.is_empty() {
@@ -795,6 +802,12 @@ async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResul
     ));
   }
 
+  service::group_channels(channels.clone())?;
+  let count = warnings.len() + preflight.warnings.len();
+  anyhow::ensure!(
+    !strict || count == 0,
+    "Strict validation failed with {count} warning(s)"
+  );
   println!();
   ui::success(format!(
     "Configuration is valid — {} channel(s) resolved.",
@@ -811,6 +824,50 @@ async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResul
   Ok(())
 }
 
+fn write_scaffold(input: &Path, output: &Path, scaffold: &str, force: bool) -> AnyhowResult<()> {
+  use std::io::{ErrorKind, Write};
+  let replace = if force {
+    match output.symlink_metadata() {
+      Ok(metadata) => {
+        anyhow::ensure!(
+          metadata.is_file(),
+          "Refusing to replace a symlink or non-regular file: {}",
+          output.display()
+        );
+        anyhow::ensure!(
+          !same_file::is_same_file(ssh_config::expand_tilde(input)?, output)?,
+          "Refusing to replace the input SSH configuration"
+        );
+        true
+      }
+      Err(e) if e.kind() == ErrorKind::NotFound => false,
+      Err(e) => return Err(e.into()),
+    }
+  } else {
+    false
+  };
+  let dir = output
+    .parent()
+    .filter(|p| !p.as_os_str().is_empty())
+    .unwrap_or(Path::new("."));
+  let mut file = tempfile::NamedTempFile::new_in(dir).context("Create temporary scaffold")?;
+  file
+    .write_all(scaffold.as_bytes())
+    .context("Write configuration scaffold")?;
+  if replace {
+    file.persist(output).context("Replace configuration file")?;
+  } else if let Err(error) = file.persist_noclobber(output) {
+    if error.error.kind() == ErrorKind::AlreadyExists {
+      anyhow::bail!(
+        "{} already exists. Choose a new path or use --force to replace a regular file",
+        output.display()
+      );
+    }
+    return Err(error).context("Create configuration file");
+  }
+  Ok(())
+}
+
 /// Handle generate command: scaffold a config.toml from existing SSH config aliases.
 ///
 /// Emits one commented-out `[[channels]]` template per SSH alias plus a
@@ -819,6 +876,7 @@ async fn handle_validate(config_path: Option<std::path::PathBuf>) -> AnyhowResul
 async fn handle_generate(
   ssh_config: Option<std::path::PathBuf>,
   output: Option<std::path::PathBuf>,
+  force: bool,
 ) -> AnyhowResult<()> {
   let ssh_config_path = ssh_config.unwrap_or_else(default_ssh_config_path);
 
@@ -843,7 +901,7 @@ async fn handle_generate(
 
   let scaffold = AppConfig::generate_scaffold(&entries);
 
-  std::fs::write(&output_path, scaffold).context("Failed to write configuration file")?;
+  write_scaffold(&ssh_config_path, &output_path, &scaffold, force)?;
 
   ui::kv("Output", output_path.display());
   ui::kv("Templates", entries.len());

@@ -450,7 +450,7 @@ ssh inner-db
 
 #### 4.8 Generate a scaffold
 
-Pick a new output filename. Generation overwrites its output. If you use `--ssh-config FILE` for generation, set top-level `ssh_config` in the resulting TOML to use that file at runtime.
+Generation refuses to overwrite existing files by default. Use `generate --force -o draft.toml` to replace a regular file. This replaces the entire file, including any credentials in it. The input SSH configuration, symbolic links and non-regular files are protected. If you use `--ssh-config FILE` for generation, set top-level `ssh_config` in the resulting TOML to use that file at runtime.
 
 ```bash
 ssh-channels-hub generate -o draft.toml
@@ -482,6 +482,8 @@ ssh-channels-hub hosts --format json
 ```bash
 ssh-channels-hub validate /path/to/config.toml
 ```
+
+Run `ssh-channels-hub validate --strict config.toml` to fail on warnings, including jump-host preflight warnings. By default, validation reports unknown keys at the top level or in `[web]`, `[reconnection]` and `[auth.<alias>]`, blank or duplicate channel names after trimming whitespace, and authentication overrides unused by any target alias. Unknown keys inside `[[channels]]` remain errors. Duplicate reverse Unix listeners on the same route are also errors.
 
 Pass the path as a positional argument after `validate`. Validation runs offline. A successful result does not prove the SSH server accepts the credentials, that socket paths are available or that the application responds.
 
@@ -977,7 +979,7 @@ ssh inner-db
 
 #### 4.8 用 `generate` 生成脚手架
 
-生成命令会覆盖输出文件，请选用新文件名。生成时若使用 `--ssh-config FILE`，请在生成的 TOML 顶层设置 `ssh_config`，让启动时读取同一个 SSH 配置。
+生成命令默认拒绝覆盖已有文件。`generate --force -o draft.toml` 可替换普通文件，原有内容（包括凭据）都会丢失。输入 SSH 配置、符号链接及非普通文件受保护。生成时若使用 `--ssh-config FILE`，请在生成的 TOML 顶层设置 `ssh_config`，让启动时读取同一个 SSH 配置。
 
 ```bash
 ssh-channels-hub generate -o draft.toml
@@ -1006,6 +1008,8 @@ ssh-channels-hub hosts --format json
 ```bash
 ssh-channels-hub validate /path/to/config.toml
 ```
+
+执行 `ssh-channels-hub validate --strict config.toml` 可让警告（包括跳板预检警告）导致验证失败。默认情况下，顶层、`[web]`、`[reconnection]` 和 `[auth.<alias>]` 中的未知键、去掉首尾空白后的空名称或重名，以及未被任何目标别名使用的认证配置都会产生警告。`[[channels]]` 中的未知键仍会报错，同一路由的重复反向 Unix 监听路径也会报错。
 
 把配置路径作为位置参数放在 `validate` 后。验证在本机离线进行，成功只代表配置检查通过。SSH 登录、套接字路径是否空闲和应用响应还需启动后验证。
 
