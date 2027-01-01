@@ -219,6 +219,8 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 | `stop` | Tell the running process to exit gracefully (via IPC). |
 | `restart` | Stop the running service, then restart it as a daemon. |
 | `status` | Show service state, per-channel health (Connecting / Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
+| `wait --timeout 30` | Wait for a running service with at least one channel and all channels connected. Add `--channel NAME` to wait for one unique channel. |
+| `status --require-all` | Exit nonzero unless all channels are ready. Use `--json` with `status`, `validate` or `test` for scripts. |
 | `port NAME` | Print the live TCP listener port. Set the listening endpoint to `127.0.0.1:0` for allocation and query again after reconnecting. |
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
 | `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |

@@ -41,7 +41,20 @@ fn main() -> AnyhowResult<()> {
   }
 
   // Initialize logging
-  init_logging(cli.debug)?;
+  init_logging(
+    cli.debug,
+    matches!(
+      cli.command,
+      Commands::Status { json: true, .. }
+        | Commands::Validate { json: true, .. }
+        | Commands::Test { json: true }
+        | Commands::Port { .. }
+        | Commands::Hosts {
+          format: HostOutputFormat::Json,
+          ..
+        }
+    ),
+  )?;
 
   // Determine config path
   let config_path = cli.config.clone().unwrap_or_else(AppConfig::default_path);
@@ -62,9 +75,7 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       handle_start(config_path, daemon, cli.debug).await?;
     }
     Commands::Port { name } => {
-      let status = tokio::time::timeout(Duration::from_secs(3), query_status_via_ipc(&config_path))
-        .await
-        .context("Status timeout")??;
+      let status = query_status_via_ipc(&config_path).await?;
       println!("{}", status.listener_port(&name)?);
     }
     Commands::Stop => {
@@ -73,12 +84,25 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Restart => {
       handle_restart(config_path, cli.debug).await?;
     }
-    Commands::Status { watch, interval } => {
-      handle_status(config_path, watch, interval).await?;
+    Commands::Status {
+      watch,
+      interval,
+      json,
+      require_all,
+    } => {
+      handle_status(config_path, watch, interval, json, require_all).await?;
     }
-    Commands::Validate { config, strict } => {
-      let path = config.or(Some(config_path));
-      handle_validate(path, strict).await?;
+    Commands::Wait { timeout, channel } => {
+      wait_ready(&config_path, timeout, channel.as_deref()).await?
+    }
+    Commands::Validate {
+      config,
+      strict,
+      json,
+    } => {
+      let mut report = CheckReport::default();
+      let result = handle_validate(&config.unwrap_or(config_path), strict, json, &mut report);
+      report.finish(result, json)?;
     }
     Commands::Generate {
       ssh_config,
@@ -90,9 +114,10 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Hosts { ssh_config, format } => {
       handle_hosts(ssh_config, format).await?;
     }
-    Commands::Test { config } => {
-      let test_config_path = config.unwrap_or_else(AppConfig::default_path);
-      handle_test(test_config_path).await?;
+    Commands::Test { json } => {
+      let mut report = CheckReport::default();
+      let result = handle_test(config_path, json, &mut report).await;
+      report.finish(result, json)?;
     }
   }
 
@@ -110,14 +135,22 @@ async fn spawn_daemon(config_path: &Path, debug: bool) -> AnyhowResult<()> {
 }
 
 /// Initialize logging subsystem
-fn init_logging(debug: bool) -> AnyhowResult<()> {
+fn init_logging(debug: bool, machine_output: bool) -> AnyhowResult<()> {
   let filter = if debug {
     EnvFilter::new("debug")
   } else {
     EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"))
   };
 
+  // Detached startup reserves stderr for the readiness handshake.
+  use tracing_subscriber::fmt::writer::BoxMakeWriter;
+  let writer = if !machine_output {
+    BoxMakeWriter::new(std::io::stdout)
+  } else {
+    BoxMakeWriter::new(std::io::stderr)
+  };
   tracing_subscriber::fmt()
+    .with_writer(writer)
     .with_env_filter(filter)
     .with_target(true)
     .init();
@@ -472,7 +505,9 @@ async fn query_status_via_ipc(config_path: &Path) -> AnyhowResult<service::Servi
   let port = daemon::read_port(config_path)
     .context("Read port file")?
     .context("Read port file (is service running?)")?;
-  query_status_port(port).await
+  tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
+    .await
+    .context("Status timeout")?
 }
 
 async fn query_status_port(port: u16) -> AnyhowResult<service::ServiceStatus> {
@@ -692,10 +727,76 @@ const ANSI_CLEAR_HOME: &str = "\x1b[2J\x1b[H";
 
 /// Handle status command: one-shot render by default; with `--watch`, re-render
 /// every `interval` seconds until Ctrl+C.
-async fn handle_status(config_path: PathBuf, watch: bool, interval: u64) -> AnyhowResult<()> {
+fn ready(status: &service::ServiceStatus, channel: Option<&str>) -> bool {
+  if status.state != ServiceState::Running {
+    return false;
+  }
+  if let Some(name) = channel {
+    let mut rows = status.channels.iter().filter(|c| c.name == name);
+    return rows.next().is_some_and(|c| c.health.is_connected()) && rows.next().is_none();
+  }
+  !status.channels.is_empty() && status.connected_count() == status.channels.len()
+}
+
+async fn wait_ready(path: &Path, timeout: u32, channel: Option<&str>) -> AnyhowResult<()> {
+  let poll = async {
+    loop {
+      if let Ok(status) = query_status_via_ipc(path).await
+        && ready(&status, channel)
+      {
+        return;
+      }
+      tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+  };
+  tokio::select! {
+    _ = tokio::signal::ctrl_c() => anyhow::bail!("Wait interrupted"),
+    result = tokio::time::timeout(Duration::from_secs(timeout.into()),poll) =>
+      result.with_context(|| format!("Timed out after {timeout}s waiting for {}",channel.unwrap_or("all channels"))),
+  }
+}
+
+fn print_snapshot(frame: &StatusFrame) {
+  let status = &frame.status;
+  let error = if frame.config_missing {
+    Some("configuration missing")
+  } else {
+    frame.config_error.as_ref().map(|_| "status unavailable")
+  };
+  println!(
+    "{}",
+    serde_json::json!({
+      "state":service_state_label(&status.state),
+      "ready":ready(status,None),
+      "error":error,
+      "channels":status.channels.iter().map(channel_status_to_wire).collect::<Vec<_>>(),
+    })
+  );
+}
+
+async fn handle_status(
+  config_path: PathBuf,
+  watch: bool,
+  interval: u64,
+  json: bool,
+  require_all: bool,
+) -> AnyhowResult<()> {
   if !watch {
     let frame = render_status_once(&config_path).await;
-    return draw_status_frame(&frame, &config_path);
+    if json {
+      print_snapshot(&frame);
+      anyhow::ensure!(
+        !frame.config_missing && frame.config_error.is_none(),
+        "Status unavailable"
+      );
+    } else {
+      draw_status_frame(&frame, &config_path)?;
+    }
+    anyhow::ensure!(
+      !require_all || ready(&frame.status, None),
+      "Service is not ready"
+    );
+    return Ok(());
   }
 
   let interval = interval.max(1);
@@ -708,6 +809,7 @@ async fn handle_status(config_path: PathBuf, watch: bool, interval: u64) -> Anyh
   loop {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
+            if json {return Ok(());}
             // Leave the user's terminal in a clean state on exit.
             println!();
             ui::info("Exited watch mode.");
@@ -717,6 +819,10 @@ async fn handle_status(config_path: PathBuf, watch: bool, interval: u64) -> Anyh
     }
 
     let frame = render_status_once(&config_path).await;
+    if json {
+      print_snapshot(&frame);
+      continue;
+    }
     // Best-effort clear; if the terminal doesn't support ANSI (e.g. legacy
     // cmd.exe), output appends and the user still sees the latest frame.
     print!("{}", ANSI_CLEAR_HOME);
@@ -734,113 +840,118 @@ async fn handle_status(config_path: PathBuf, watch: bool, interval: u64) -> Anyh
   }
 }
 
-/// Handle validate command
-async fn handle_validate(config_path: Option<PathBuf>, strict: bool) -> AnyhowResult<()> {
-  let path = config_path
-    .ok_or_else(|| anyhow::anyhow!("Configuration file path required for validation"))?;
+#[derive(Default, serde::Serialize)]
+struct CheckReport {
+  warnings: Vec<String>,
+  errors: Vec<String>,
+  channels: Vec<serde_json::Value>,
+}
 
-  ui::header("🔍", "Validating configuration");
-  ui::kv_dim("Config", path.display());
-
-  let (config, warnings) = match AppConfig::load_for_validation(&path) {
-    Ok(c) => c,
-    Err(e) => {
-      println!();
-      ui::fail(format!("Configuration could not be parsed: {}", e));
-      return Err(anyhow::anyhow!("Invalid configuration: {}", e));
+impl CheckReport {
+  fn finish(mut self, result: AnyhowResult<()>, json: bool) -> AnyhowResult<()> {
+    if json {
+      if let Err(error) = &result {
+        self.errors.push(error.to_string());
+      }
+      println!(
+        "{}",
+        serde_json::json!({"ok":result.is_ok(),"warnings":self.warnings,"errors":self.errors,"channels":self.channels})
+      );
     }
-  };
+    result
+  }
+}
 
-  for warning in &warnings {
+fn print_diagnostics(warnings: &[String], errors: &[String]) {
+  for warning in warnings {
     ui::warn(warning);
   }
-  let mut invalid = 0;
+  for error in errors {
+    ui::fail(error);
+  }
+}
+
+fn handle_validate(
+  path: &Path,
+  strict: bool,
+  json: bool,
+  report: &mut CheckReport,
+) -> AnyhowResult<()> {
+  if !json {
+    ui::header("🔍", "Validating configuration");
+    ui::kv_dim("Config", path.display());
+  }
+  let (config, warnings) = AppConfig::load_for_validation(path).map_err(|error| {
+    if json {
+      anyhow::anyhow!("Cannot read or parse configuration")
+    } else {
+      anyhow::anyhow!("Invalid configuration: {error}")
+    }
+  })?;
+  report.warnings = warnings;
   for channel in &config.channels {
     if let Err(error) = channel.validate() {
-      ui::fail(error.to_string());
-      invalid += 1;
+      report.errors.push(error.to_string());
     }
   }
+  if !json {
+    print_diagnostics(&report.warnings, &report.errors);
+  }
   anyhow::ensure!(
-    invalid == 0,
-    "Invalid configuration: {invalid} invalid channel(s)"
+    report.errors.is_empty(),
+    "Invalid configuration: {} invalid channel(s)",
+    report.errors.len()
   );
-  let web_port = match config.checked_web_port() {
-    Ok(port) => port,
-    Err(error) => {
-      println!();
-      ui::fail(format!("Local listeners are invalid: {}", error));
-      return Err(anyhow::anyhow!("Invalid configuration: {}", error));
-    }
-  };
-
-  if let Some(port) = web_port
+  if let Some(port) = config.checked_web_port()?
     && port != config.web.port
+    && !json
   {
     ui::hint(format!(
       "Web status port {} conflicts with a channel; it will use {}.",
       config.web.port, port
     ));
   }
-
-  ui::kv_dim("SSH config", config.ssh_config_path().display());
-
-  // Resolve channels against ~/.ssh/config — this is what actually catches missing
-  // host aliases, missing User/HostName/IdentityFile, and bad port specs.
-  let channels = match config.build_channels() {
-    Ok(c) => c,
-    Err(e) => {
-      println!();
-      ui::fail(format!("Channels failed to resolve: {}", e));
-      ui::hint(
-        "Check that each `hostname` matches a `Host` alias in ~/.ssh/config and has HostName/User set.",
-      );
-      return Err(anyhow::anyhow!("Invalid configuration: {}", e));
+  if !json {
+    ui::kv_dim("SSH config", config.ssh_config_path().display());
+  }
+  let channels = config.build_channels().inspect_err(|_| {
+    if !json {
+      ui::hint("Check that each hostname matches an SSH Host alias with HostName and User set.");
     }
-  };
-
-  // ProxyJump environment checks (IdentityFile on disk, known_hosts entries).
-  // Strict validation also promotes warnings to errors.
+  })?;
   let preflight = config::check_jump_preflight(&channels, None);
-
-  if !preflight.warnings.is_empty() {
-    println!();
-    for w in &preflight.warnings {
-      ui::warn(w);
-    }
+  if !json {
+    print_diagnostics(&preflight.warnings, &preflight.errors);
   }
-
-  if !preflight.errors.is_empty() {
-    println!();
-    for e in &preflight.errors {
-      ui::fail(e);
-    }
-    ui::hint(
-      "Fix the listed IdentityFile paths in ~/.ssh/config (or place the key file at the resolved path).",
-    );
-    return Err(anyhow::anyhow!(
-      "ProxyJump preflight failed: {} error(s)",
-      preflight.errors.len()
-    ));
-  }
-
+  report.warnings.extend(preflight.warnings);
+  report.errors.extend(preflight.errors);
+  anyhow::ensure!(
+    report.errors.is_empty(),
+    "ProxyJump preflight failed: {} error(s)",
+    report.errors.len()
+  );
   service::group_channels(channels.clone())?;
-  let count = warnings.len() + preflight.warnings.len();
+  if json {
+    report.channels = channels
+      .iter()
+      .map(|c| serde_json::json!({"name":c.name,"hostname":c.hostname}))
+      .collect();
+  }
+  let count = report.warnings.len();
   anyhow::ensure!(
     !strict || count == 0,
     "Strict validation failed with {count} warning(s)"
   );
-  println!();
-  ui::success(format!(
-    "Configuration is valid — {} channel(s) resolved.",
-    channels.len()
-  ));
-
-  if !channels.is_empty() {
-    println!();
-    ui::subheader("  Resolved channels:");
-    for ch in &channels {
-      ui::resolved_channel_line(&ch.name, &ch.username, &ch.host, ch.port, &ch.params);
+  if !json {
+    ui::success(format!(
+      "Configuration is valid — {} channel(s) resolved.",
+      channels.len()
+    ));
+    if !channels.is_empty() {
+      ui::subheader("  Resolved channels:");
+      for ch in &channels {
+        ui::resolved_channel_line(&ch.name, &ch.username, &ch.host, ch.port, &ch.params);
+      }
     }
   }
   Ok(())
@@ -1102,12 +1213,26 @@ fn overlaps_ipc(ip: std::net::IpAddr) -> bool {
   ip.is_unspecified() || ip == std::net::Ipv4Addr::LOCALHOST
 }
 
-async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
-  ui::header("🧪", "Testing channels");
-  ui::kv_dim("Config", config_path.display());
-  let config = AppConfig::from_file(&config_path).context("Failed to load configuration")?;
+async fn handle_test(
+  config_path: PathBuf,
+  json: bool,
+  report: &mut CheckReport,
+) -> AnyhowResult<()> {
+  if !json {
+    ui::header("🧪", "Testing channels");
+    ui::kv_dim("Config", config_path.display());
+  }
+  let config = AppConfig::from_file(&config_path).context("Failed to load configuration");
+  let config = if json {
+    config.map_err(|_| anyhow::anyhow!("Failed to load configuration"))?
+  } else {
+    config?
+  };
   if config.channels.is_empty() {
-    ui::warn("No channels configured.");
+    if !json {
+      ui::warn("No channels configured.");
+    }
+    report.warnings.push("No channels configured.".into());
     return Ok(());
   }
   let port = daemon::read_port(&config_path)?
@@ -1143,19 +1268,32 @@ async fn handle_test(config_path: PathBuf) -> AnyhowResult<()> {
 
   let mut failed = 0;
   for conn in &config.channels {
-    match check_channel(conn, &mut status.channels).await {
-      Ok(message) => ui::success(format!("{} — {message}", conn.name)),
+    let check = check_channel(conn, &mut status.channels).await;
+    let ok = check.is_ok();
+    let message = match check {
+      Ok(message) => message.to_owned(),
       Err(error) => {
-        ui::fail(format!("{} — {error:#}", conn.name));
         failed += 1;
+        format!("{error:#}")
       }
+    };
+    if json {
+      report
+        .channels
+        .push(serde_json::json!({"name":conn.name,"ok":ok,"message":message}));
+    } else if ok {
+      ui::success(format!("{} — {message}", conn.name));
+    } else {
+      ui::fail(format!("{} — {message}", conn.name));
     }
   }
-  ui::kv("Passed", config.channels.len() - failed);
-  ui::kv("Failed", failed);
-  ui::hint(
-    "Application reachability was not tested. Use a protocol client from the listener side.",
-  );
+  if !json {
+    ui::kv("Passed", config.channels.len() - failed);
+    ui::kv("Failed", failed);
+    ui::hint(
+      "Application reachability was not tested. Use a protocol client from the listener side.",
+    );
+  }
   anyhow::ensure!(failed == 0, "{failed} channel check(s) failed");
   Ok(())
 }
@@ -1178,6 +1316,33 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn readiness_requires_a_running_nonempty_set_and_unambiguous_selection() {
+    let mut snapshot = ServiceStatus {
+      state: ServiceState::Running,
+      channels: vec![],
+    };
+    assert!(!ready(&snapshot, None));
+    snapshot.channels.push(ch("db", ChannelHealth::Connected));
+    assert!(ready(&snapshot, None));
+    assert!(ready(&snapshot, Some("db")));
+    snapshot.channels.push(ch("db", ChannelHealth::Connected));
+    assert!(!ready(&snapshot, Some("db")));
+    snapshot.state = ServiceState::Stopped;
+    assert!(!ready(&snapshot, None));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn wait_honors_overall_timeout_when_daemon_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = tokio::time::Instant::now();
+    let err = wait_ready(&dir.path().join("config.toml"), 2, None)
+      .await
+      .unwrap_err();
+    assert!(err.to_string().contains("Timed out"));
+    assert!(start.elapsed() >= Duration::from_secs(2));
   }
 
   #[test]

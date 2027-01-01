@@ -213,3 +213,61 @@ remote="5432"
     "{strict:?}"
   );
 }
+
+#[test]
+fn machine_reports_keep_stdout_parseable_and_secrets_private() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  fs::write(&path, "ssh_config='hosts'\nchannels=[]\nextra=true").unwrap();
+  for (args, success, field, value) in [
+    (vec!["validate", "--json", "--debug"], true, "ok", true),
+    (vec!["validate", "--json", "--strict"], false, "ok", false),
+    (vec!["test", "--json"], true, "ok", true),
+    (vec!["status", "--json"], true, "ready", false),
+    (
+      vec!["status", "--json", "--require-all"],
+      false,
+      "ready",
+      false,
+    ),
+  ] {
+    let output = run(&dir, &args);
+    assert_eq!(output.status.success(), success, "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report[field], value);
+  }
+  assert!(!run(&dir, &["wait", "--timeout", "1"]).status.success());
+  fs::write(&path, "[auth.demo]\npassword='secret-value' invalid").unwrap();
+  for command in ["status", "validate", "test"] {
+    let output = run(&dir, &[command, "--json"]);
+    assert!(!output.status.success());
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    assert!(!format!("{output:?}").contains("secret-value"));
+  }
+}
+
+#[tokio::test]
+async fn watch_prints_one_json_snapshot_per_line() {
+  use tokio::io::{AsyncBufReadExt, BufReader};
+  let dir = setup();
+  fs::write(dir.path().join("config.toml"), "channels=[]").unwrap();
+  let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
+    .current_dir(dir.path())
+    .args(["status", "--watch", "--json", "-n", "1"])
+    .stdout(std::process::Stdio::piped())
+    .kill_on_drop(true)
+    .spawn()
+    .unwrap();
+  let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+  for _ in 0..2 {
+    let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
+      .await
+      .unwrap()
+      .unwrap()
+      .unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(snapshot["ready"], false);
+    assert!(snapshot["error"].is_null());
+  }
+  child.kill().await.unwrap();
+}
