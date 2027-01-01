@@ -164,7 +164,7 @@ async fn stop_and_wait(config: &Path) -> Result<()> {
       (lock, Some(port)) if !acknowledged => {
         match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
           Ok(stream) => {
-            super::send_stop_via_ipc(stream).await?;
+            super::send_stop_via_ipc(stream, config).await?;
             // Legacy daemons acknowledge cancellation before releasing
             // listeners. Do not automatically start a replacement.
             anyhow::ensure!(

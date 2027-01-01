@@ -130,7 +130,14 @@ async fn spawn_daemon(config_path: &Path, debug: bool) -> AnyhowResult<()> {
   if let Ok(port) = read_web_port(config_path) {
     ui::web_address(format!("http://127.0.0.1:{port}"));
   }
-  ui::daemon_commands();
+  if config_path == AppConfig::default_path() {
+    ui::daemon_commands();
+  } else {
+    ui::hint(format!(
+      "Repeat -c FILE for status, restart and stop. Current configuration: {}",
+      config_path.display()
+    ));
+  }
   Ok(())
 }
 
@@ -219,9 +226,13 @@ async fn handle_start(
   };
 
   // Start IPC listener so "status" command can query this process
-  let port = start_ipc_listener(Arc::clone(&service_manager), cancel.clone())
-    .await
-    .context("Failed to start IPC listener for status queries")?;
+  let port = start_ipc_listener(
+    Arc::clone(&service_manager),
+    cancel.clone(),
+    instance_suffix(&config_path),
+  )
+  .await
+  .context("Failed to start IPC listener for status queries")?;
   write_pid_file(&pid_file_path(&config_path)).context("Write PID file")?;
   debug!(
     "Status query listener on 127.0.0.1:{} (status command will connect here)",
@@ -271,22 +282,29 @@ fn run_dir(config_path: &Path) -> PathBuf {
 
 /// Identity is the directory entry used by the CLI. Never resolve the file
 /// again during teardown: it may have been edited, removed or relinked.
-fn runtime_file(config: &Path, suffix: &str) -> PathBuf {
+fn instance_suffix(config: &Path) -> String {
   use sha2::{Digest, Sha256};
   let name = config.file_name().unwrap_or_default();
-  let prefix = if name == "config.toml" {
-    "ssh-channels-hub".to_owned()
+  if name == "config.toml" {
+    String::new()
   } else {
     // Keep runtime names bounded even for long or non-UTF-8 config names.
     let digest = Sha256::digest(name.as_encoded_bytes());
     use std::fmt::Write;
-    let mut prefix = String::from("ssh-channels-hub-");
+    let mut prefix = String::with_capacity(1 + 2 * digest.len());
+    prefix.push('-');
     for byte in digest {
       write!(prefix, "{byte:02x}").expect("writing to a String cannot fail");
     }
     prefix
-  };
-  run_dir(config).join(format!("{prefix}.{suffix}"))
+  }
+}
+
+fn runtime_file(config: &Path, suffix: &str) -> PathBuf {
+  run_dir(config).join(format!(
+    "ssh-channels-hub{}.{suffix}",
+    instance_suffix(config)
+  ))
 }
 
 fn pid_file_path(config_path: &Path) -> PathBuf {
@@ -441,6 +459,7 @@ fn status_to_toml(status: &service::ServiceStatus) -> String {
 async fn start_ipc_listener(
   service_manager: Arc<ServiceManager>,
   cancel: CancellationToken,
+  suffix: String,
 ) -> AnyhowResult<u16> {
   let listener = TcpListener::bind("127.0.0.1:0")
     .await
@@ -462,8 +481,9 @@ async fn start_ipc_listener(
                   Ok((stream, _addr)) => {
                       let manager = Arc::clone(&service_manager);
                       let shutdown = cancel.clone();
+                      let suffix = suffix.clone();
                       tokio::spawn(async move {
-                          if let Err(e) = handle_ipc_connection(stream, manager, shutdown).await {
+                          if let Err(e) = handle_ipc_connection(stream, manager, shutdown, &suffix).await {
                               debug!(error = ?e, "IPC connection handler error");
                           }
                       });
@@ -495,24 +515,32 @@ async fn read_line_async(stream: &mut TcpStream) -> AnyhowResult<String> {
     if one[0] == b'\n' {
       break;
     }
+    anyhow::ensure!(buf.len() < 128, "IPC command too long");
     buf.push(one[0]);
   }
   Ok(String::from_utf8(buf).unwrap_or_default())
 }
 
-/// Handle one IPC connection: read command line ("status" or "stop"). "stop" -> cancel shutdown and reply "ok"; else -> reply status TOML.
+/// Reject requests for a sibling instance before reading state or cancelling.
+/// The default config retains the legacy commands. This guards against stale
+/// port files, not malicious clients on the same machine.
 async fn handle_ipc_connection(
   mut stream: TcpStream,
   service_manager: Arc<ServiceManager>,
   shutdown: CancellationToken,
+  suffix: &str,
 ) -> AnyhowResult<()> {
   let cmd = read_line_async(&mut stream).await?.trim().to_lowercase();
-  if cmd == "stop" {
+  if cmd == format!("stop{suffix}") {
     let reply = stream.write_all(b"ok\n").await;
     shutdown.cancel();
     reply?;
     return Ok(());
   }
+  anyhow::ensure!(
+    cmd == format!("status{suffix}"),
+    "Unexpected IPC request or instance"
+  );
   let status = service_manager.status().await;
   let body = status_to_toml(&status);
   stream.write_all(body.as_bytes()).await?;
@@ -525,16 +553,18 @@ async fn query_status_via_ipc(config_path: &Path) -> AnyhowResult<service::Servi
   let port = daemon::read_port(config_path)
     .context("Read port file")?
     .context("Read port file (is service running?)")?;
-  tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
+  tokio::time::timeout(Duration::from_secs(3), query_status_port(port, config_path))
     .await
     .context("Status timeout")?
 }
 
-async fn query_status_port(port: u16) -> AnyhowResult<service::ServiceStatus> {
+async fn query_status_port(port: u16, config: &Path) -> AnyhowResult<service::ServiceStatus> {
   let mut stream = TcpStream::connect(format!("127.0.0.1:{}", port))
     .await
     .context("Connect to service (is it running?)")?;
-  stream.write_all(b"status\n").await?;
+  stream
+    .write_all(format!("status{}\n", instance_suffix(config)).as_bytes())
+    .await?;
   stream.shutdown().await?;
   let mut buf = Vec::new();
   stream.read_to_end(&mut buf).await?;
@@ -569,8 +599,10 @@ fn parse_status_toml(s: &str) -> AnyhowResult<service::ServiceStatus> {
 }
 
 /// Send "stop" via IPC so daemon exits gracefully; then remove run files.
-async fn send_stop_via_ipc(mut stream: TcpStream) -> AnyhowResult<()> {
-  stream.write_all(b"stop\n").await?;
+async fn send_stop_via_ipc(mut stream: TcpStream, config: &Path) -> AnyhowResult<()> {
+  stream
+    .write_all(format!("stop{}\n", instance_suffix(config)).as_bytes())
+    .await?;
   stream.shutdown().await?;
   let mut reply = [0; 3];
   stream
@@ -1277,10 +1309,13 @@ async fn handle_test(
       );
     }
   }
-  let mut status = tokio::time::timeout(Duration::from_secs(3), query_status_port(port))
-    .await
-    .context("Timed out waiting for service status")?
-    .context("Cannot verify channels without live service status")?;
+  let mut status = tokio::time::timeout(
+    Duration::from_secs(3),
+    query_status_port(port, &config_path),
+  )
+  .await
+  .context("Timed out waiting for service status")?
+  .context("Cannot verify channels without live service status")?;
   anyhow::ensure!(
     status.state == ServiceState::Running,
     "Service is not running"

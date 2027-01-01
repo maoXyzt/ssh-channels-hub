@@ -5,6 +5,7 @@ use std::{
   process::{Command, Output},
 };
 
+const CUSTOM: [&str; 2] = ["blue.toml", "green.toml"];
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -44,7 +45,7 @@ impl Drop for Fixture {
     if self.0.join("ssh-channels-hub.pid").exists() {
       self.run(&["stop"]);
     }
-    for name in ["blue.toml", "green.toml"] {
+    for name in CUSTOM {
       if self.0.join(name).exists() {
         self.run(&["-c", name, "stop"]);
       }
@@ -152,12 +153,14 @@ fn instances_in_one_directory_have_independent_lifecycles() {
     let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     status["state"] == "Running"
   };
-  for name in ["blue.toml", "green.toml"] {
+  for name in CUSTOM {
     fs::copy(f.0.join("config.toml"), f.0.join(name)).unwrap();
   }
-  for name in ["config.toml", "blue.toml", "green.toml"] {
+  for name in std::iter::once("config.toml").chain(CUSTOM) {
     assert!(!running(name));
-    f.ok(&["-c", name, "start", "-D"]);
+    let output = f.run(&["-c", name, "start", "-D"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("-c FILE"));
     assert!(running(name));
     assert!(!f.run(&["-c", name, "start", "-D"]).status.success());
   }
@@ -177,5 +180,21 @@ fn instances_in_one_directory_have_independent_lifecycles() {
   assert_eq!(fs::read(f.0.join("ssh-channels-hub.pid")).unwrap(), pid);
   f.ok(&["stop"]);
   assert!(running("blue.toml"));
+  // Simulate a crashed default instance whose old port was reused by blue.
+  let stale = f.0.join("ssh-channels-hub.port");
+  let live = fs::read_dir(&f.0)
+    .unwrap()
+    .map(|e| e.unwrap().path())
+    .find(|p| {
+      let name = p.file_name().unwrap().to_string_lossy();
+      name.ends_with(".port") && !name.ends_with(".web.port")
+    })
+    .unwrap();
+  fs::copy(live, &stale).unwrap();
+  assert!(!f.run(&["stop"]).status.success());
+  assert!(!f.run(&["status", "--json"]).status.success());
+  assert!(running("blue.toml"));
+  fs::remove_file(stale).unwrap();
+  fs::remove_file(f.0.join("blue.toml")).unwrap();
   f.ok(&["-c", "blue.toml", "stop"]);
 }
