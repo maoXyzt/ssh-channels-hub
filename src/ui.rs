@@ -399,7 +399,7 @@ pub fn print_channel_health_list(channels: &[ChannelStatus]) {
         }
       }
     }
-    if !ch.activity.events.is_empty() {
+    if !ch.activity.events.is_empty() || ch.activity.gateway.is_some() {
       println!("      ↳ {}", ch.activity);
     }
     if let Some(session) = &ch.session {

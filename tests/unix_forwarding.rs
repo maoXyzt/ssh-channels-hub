@@ -111,6 +111,8 @@ async fn unix_forwards_share_session_and_recover() {
   fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
   let listener = home.join("local.sock");
   let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let upstream_port = upstream.local_addr().unwrap().port();
   let web_port = web.local_addr().unwrap().port();
   let target = UnixListener::bind(home.join("target.sock")).unwrap();
   fs::write(home.join("occupied"), "keep").unwrap();
@@ -171,7 +173,7 @@ name = "gateway"
 hostname = "fixture"
 direction = "remote->local"
 remote = "9004"
-local = "https://localhost"
+local = "https://127.0.0.1:{upstream_port}"
 mode = "http-gateway"
 [[channels]]
 name = "occupied"
@@ -316,12 +318,13 @@ remote = "unix:/run/service.sock"
         .await
         .unwrap()
         .into_stream();
-      let request =
-        b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: close\r\n\r\n";
+      let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
       gateway.write_all(request).await.unwrap();
+      // Close the upstream socket during TLS on each SSH session.
+      drop(upstream.accept().await.unwrap());
       let mut response = Vec::new();
       gateway.read_to_end(&mut response).await.unwrap();
-      assert!(response.starts_with(b"HTTP/1.1 400"));
+      assert!(response.starts_with(b"HTTP/1.1 502"));
       gateway_sent += response.len() as u32;
       let status = cli(&["status", "--json", "--require-all"])
         .output()
@@ -352,6 +355,14 @@ remote = "unix:/run/service.sock"
         assert_eq!(activity(name)["sent_bytes"], sent, "{name}");
         assert_eq!(activity(name)["received_bytes"], received, "{name}");
       }
+      let stats = &activity("gateway")["gateway"];
+      assert_eq!(stats["requests"], round + 1);
+      assert_eq!(stats["failures"], round + 1);
+      assert_eq!(stats["health"], "degraded");
+      assert_eq!(stats["last_error"], "tls");
+      assert!(stats["last_latency_ms"].is_u64());
+      assert!(stats["last_observed_unix_secs"].is_u64());
+      assert!(activity("direct").get("gateway").is_none());
       let events = activity("direct")["events"].as_array().unwrap();
       assert_eq!(events.last().unwrap()["health"], "Connected");
       assert!(events.last().unwrap()["unix_secs"].as_u64().unwrap() > 0);
