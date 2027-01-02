@@ -1,5 +1,5 @@
 //! Offline channel inspection and single-file edits.
-use crate::config::{AppConfig, ChannelMode, ConnectionConfig, Direction, Endpoint};
+use crate::config::{AppConfig, ChannelMode, ConnectionConfig, Direction};
 use crate::ui::single_line;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -40,24 +40,6 @@ pub(super) fn list(path: &Path, json: bool) -> Result<()> {
   Ok(())
 }
 
-fn host(value: &str) -> Result<&str> {
-  if let Some(inner) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-    ensure!(
-      inner.parse::<std::net::Ipv6Addr>().is_ok(),
-      "Invalid bracketed IPv6 address"
-    );
-    return Ok(inner);
-  }
-  ensure!(
-    !value.is_empty()
-      && value
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_')),
-    "Invalid host. Enclose IPv6 addresses in brackets."
-  );
-  Ok(value)
-}
-
 pub(super) fn forward(
   name: String,
   hostname: String,
@@ -73,39 +55,7 @@ pub(super) fn forward(
     (None, Some(s)) => (Direction::RemoteToLocal, s),
     _ => bail!("Specify either -L or -R"),
   };
-  let mut bracket = false;
-  let fields = spec
-    .split(|c| match c {
-      '[' => {
-        bracket = true;
-        false
-      }
-      ']' => {
-        bracket = false;
-        false
-      }
-      ':' => !bracket,
-      _ => false,
-    })
-    .collect::<Vec<_>>();
-  let (bind, port, target, dest) = match fields.as_slice() {
-    [p, h, d] => ("127.0.0.1", *p, *h, *d),
-    [b, p, h, d] => (*b, *p, *h, *d),
-    _ => bail!("Expected [BIND:]PORT:HOST:PORT"),
-  };
-  let listener = Endpoint::tcp(host(bind)?, port.parse().context("Invalid listener port")?);
-  let target = Endpoint::tcp(
-    host(target)?,
-    dest
-      .parse::<std::num::NonZeroU16>()
-      .context("Invalid destination port")?
-      .get(),
-  );
-  let (local, remote) = if direction == Direction::LocalToRemote {
-    (listener, target)
-  } else {
-    (target, listener)
-  };
+  let (local, remote) = crate::config::forward_endpoints(direction, &spec)?;
   Ok(ConnectionConfig {
     name,
     hostname,

@@ -6,6 +6,8 @@
 
 ### 1. Scope
 
+Channel shorthand normalizes to explicit ConnectionConfig fields before SSH resolution. CLI add uses the same forwarding parser. Runtime grouping and recovery use the normalized routes.
+
 SSH Channels Hub is a Tokio-based CLI service that maintains configured SSH
 port forwards. Compatible channels share an SSH session; independent SSH routes
 run separately and reconnect without stopping the whole service.
@@ -168,6 +170,8 @@ For detailed execution sequences, see [Workflows](./workflow.md).
 ## 中文
 
 ### 1. 范围
+
+配置简写在解析 SSH 别名前展开为 ConnectionConfig 字段。CLI 添加命令共用端口映射解析器，会话分组与重连使用展开后的路由。
 
 SSH Channels Hub 是一个基于 Tokio 的 CLI 服务，用于维护配置的 SSH 端口转发。
 兼容的 channels 共享 SSH session；不同 SSH 路由独立运行和重连，不会停止整个

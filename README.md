@@ -116,6 +116,8 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 
 ## Configuration
 
+From v0.13.0, a `[[channels]]` entry can use `host = "prod"` and `L = "auto:5432"` for a dynamic local listener. Use `R = "8080:3000"` for a remote listener. See [short forms](docs/workflow.md#short-forms).
+
 `config.toml` is looked up in this order (first existing wins):
 
 

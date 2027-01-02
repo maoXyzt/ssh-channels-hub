@@ -1,4 +1,7 @@
 # Share one SSH session for two forwards and use a second server for Redis.
+
+# In v0.13.0 keep each name and hostname and replace direction/local/remote
+# with L = "18080:80", R = "13000:3000" and L = "16379:6379" respectively.
 # Define both aliases and run a local development site on port 3000.
 #
 # Replace Host aliases with entries in ~/.ssh/config and adjust ports.

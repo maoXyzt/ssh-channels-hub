@@ -741,3 +741,61 @@ remote="db\nextra:3306"
     assert_eq!(row["remote"], "db\nextra:3306");
   }
 }
+
+#[test]
+fn add_and_toml_share_short_forwarding_forms() {
+  let dir = setup();
+  fs::write(
+    dir.path().join("config.toml"),
+    "ssh_config='hosts'\n[[channels]]\nname='db'\nhost='demo'\nL='auto:5432'\n",
+  )
+  .unwrap();
+  for (name, flag, spec) in [("other", "-L", "auto:5432"), ("web", "-R", "8080")] {
+    let output = run(&dir, &["add", name, "--host", "demo", flag, spec]);
+    assert!(output.status.success(), "{output:?}");
+  }
+  let data: serde_json::Value =
+    serde_json::from_slice(&run(&dir, &["list", "--json"]).stdout).unwrap();
+  for key in ["local", "remote", "direction"] {
+    assert_eq!(data[0][key], data[1][key]);
+  }
+  assert_eq!(data[2]["remote"], "127.0.0.1:8080");
+  assert_eq!(data[2]["local"], data[2]["remote"]);
+}
+
+#[test]
+fn validate_collects_gateway_errors_for_both_forms() {
+  let dir = setup();
+  fs::write(
+    dir.path().join("config.toml"),
+    r#"
+[[channels]]
+name="short"
+host="demo"
+mode="http-gateway"
+R="0.0.0.0:8080:api.test:443"
+[[channels]]
+name="long"
+hostname="demo"
+mode="http-gateway"
+direction="remote->local"
+local="api.test:443"
+remote="0.0.0.0:8081"
+"#,
+  )
+  .unwrap();
+  let result = run(&dir, &["validate", "--json"]);
+  assert!(!result.status.success());
+  let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+  for name in ["short", "long"] {
+    assert!(
+      data["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.as_str())
+        .any(|e| e.contains(name) && e.contains("loopback")),
+      "{data}"
+    );
+  }
+}

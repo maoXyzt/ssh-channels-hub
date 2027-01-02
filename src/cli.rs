@@ -160,7 +160,7 @@ unparseable ports, and hosts that need a password but have no
     /// Local listener and remote destination.
     #[arg(
       short = 'L',
-      value_name = "[BIND:]PORT:HOST:PORT",
+      value_name = "PORT|PORT:PORT|[BIND:]PORT:HOST:PORT",
       required_unless_present = "reverse",
       conflicts_with = "reverse"
     )]
@@ -168,7 +168,7 @@ unparseable ports, and hosts that need a password but have no
     /// Remote listener and local destination.
     #[arg(
       short = 'R',
-      value_name = "[BIND:]PORT:HOST:PORT",
+      value_name = "PORT|PORT:PORT|[BIND:]PORT:HOST:PORT",
       required_unless_present = "local"
     )]
     reverse: Option<String>,
