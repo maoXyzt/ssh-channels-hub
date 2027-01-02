@@ -4,7 +4,7 @@ use std::process::Command;
 fn both_entry_points_offer_help_and_completions_without_configuration() {
   let dir = tempfile::tempdir().unwrap();
   for (name, bin) in [
-    ("sch", env!("CARGO_BIN_EXE_sch")),
+    ("schub", env!("CARGO_BIN_EXE_schub")),
     ("ssh-channels-hub", env!("CARGO_BIN_EXE_ssh-channels-hub")),
   ] {
     let run = |args: &[&str]| {

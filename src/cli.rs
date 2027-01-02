@@ -19,14 +19,14 @@ use std::path::PathBuf;
   about = "Manage SSH port-forwarding tunnels with auto-reconnect",
   long_about = None,
   after_help = "Quick start
-  sch hosts
-  sch generate
-  sch validate
-  sch doctor
-  sch start -D
-  sch status
+  schub hosts
+  schub generate
+  schub validate
+  schub doctor
+  schub start -D
+  schub status
 
-Use -c FILE to select a configuration. Both sch and ssh-channels-hub accept the same commands.",
+Use -c FILE to select a configuration. Both schub and ssh-channels-hub accept the same commands.",
 
 )]
 #[command(propagate_version = true)]
@@ -89,6 +89,8 @@ declared in config.toml so you can still see the intended setup.
 With --watch, re-renders periodically until interrupted (Ctrl+C);
 useful for monitoring a fragile link.")]
   Status {
+    #[command(flatten)]
+    view: StatusView,
     /// Re-render every <interval> seconds until Ctrl+C.
     #[arg(short = 'w', long)]
     watch: bool,
@@ -194,4 +196,17 @@ registration only. Use an application client to verify end-to-end traffic.")]
 pub enum HostOutputFormat {
   Table,
   Json,
+}
+
+#[derive(Default, clap::Args)]
+pub struct StatusView {
+  /// Show details for one uniquely named channel.
+  #[arg(value_name = "NAME", conflicts_with = "failed")]
+  pub name: Option<String>,
+  /// Include session, traffic, recent events and failure details.
+  #[arg(short = 'v', long, conflicts_with = "json")]
+  pub verbose: bool,
+  /// Show failed or reconnecting channels and degraded gateways.
+  #[arg(long)]
+  pub failed: bool,
 }

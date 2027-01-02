@@ -152,6 +152,24 @@ impl std::fmt::Display for ChannelActivity {
   }
 }
 
+impl ChannelStatus {
+  pub(crate) fn degraded(&self) -> bool {
+    self.activity.gateway.as_ref().is_some_and(|gateway| {
+      matches!(
+        gateway.health,
+        crate::http_gateway::stats::UpstreamHealth::Degraded
+      )
+    })
+  }
+
+  pub(crate) fn needs_attention(&self) -> bool {
+    matches!(
+      self.health,
+      ChannelHealth::Failed { .. } | ChannelHealth::Reconnecting { .. }
+    ) || self.degraded()
+  }
+}
+
 /// One row in `ServiceStatus.channels` — captures everything `status` and
 /// `--watch` need to render a channel without re-reading config.toml.
 #[derive(Debug, Clone)]

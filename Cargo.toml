@@ -52,6 +52,7 @@ serde_ignored = "0.1.14"
 tempfile = "3.27.0"
 same-file = "1.0.6"
 sha2 = "0.11.3"
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.4", features = ["fs", "user"] }
