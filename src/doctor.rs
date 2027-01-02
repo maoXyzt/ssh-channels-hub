@@ -109,10 +109,15 @@ pub(super) async fn run(
   report: &mut CheckReport,
 ) -> Result<()> {
   let config_path = path.clone();
-  let (config, channels, warnings) = tokio::task::spawn_blocking(move || {
+  let (config, channels, warnings, port) = tokio::task::spawn_blocking(move || {
     let mut validation = CheckReport::default();
     let (config, channels) = crate::handle_validate(&config_path, false, true, &mut validation)?;
-    Ok::<_, anyhow::Error>((config, channels, validation.warnings))
+    Ok::<_, anyhow::Error>((
+      config,
+      channels,
+      validation.warnings,
+      crate::daemon::read_port(&config_path),
+    ))
   })
   .await
   .context("Validation task failed")?
@@ -128,9 +133,7 @@ pub(super) async fn run(
     crate::print_diagnostics(&report.warnings, &[]);
   }
 
-  let mut live = match crate::daemon::read_port(&path)
-    .map_err(|_| anyhow::anyhow!("Invalid service port metadata"))?
-  {
+  let mut live = match port.map_err(|_| anyhow::anyhow!("Invalid service port metadata"))? {
     Some(port) => Some(
       tokio::time::timeout(limit, crate::checked_live_status(&path, &config, port))
         .await
@@ -272,6 +275,10 @@ remote="80""#,
     };
     assert!(available(&endpoint).await.is_ok());
     assert!(!path.exists());
+    if !nix::unistd::Uid::effective().is_root() {
+      std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+      assert!(available(&endpoint).await.is_err());
+    }
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(available(&endpoint).await.is_err());
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

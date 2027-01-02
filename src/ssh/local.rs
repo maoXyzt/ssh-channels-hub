@@ -187,7 +187,13 @@ pub(super) mod unix {
 
   /// Verify directory ownership and path availability without creating or replacing a socket.
   pub fn check_unix_listener(path: &str) -> io::Result<()> {
+    use nix::unistd::{AccessFlags, faccessat};
     let (dir, name) = socket_location(path)?;
+    #[cfg(not(target_os = "android"))]
+    let flags = AtFlags::AT_EACCESS;
+    #[cfg(target_os = "android")]
+    let flags = AtFlags::empty();
+    faccessat(&dir, ".", AccessFlags::W_OK | AccessFlags::X_OK, flags)?;
     match stat::fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
       Err(nix::errno::Errno::ENOENT) => Ok(()),
       Err(e) => Err(e.into()),
