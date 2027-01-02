@@ -136,6 +136,11 @@ cargo publish --dry-run --locked --registry crates-io
 CI runs this check for pull requests and manual dispatches. Ordinary branch
 pushes skip it; release tag pushes run the actual publish job.
 
+On pull requests the macOS and Windows build jobs also validate their
+wheels, so each platform queues once. Linux runs the manylinux wheel build
+separately. Tags and manual runs keep three independent wheel jobs with
+artifact uploads. A failed release wheel can be retried on its own.
+
 ### 4. Release procedure
 
 #### 4.1 Switch to the release branch
@@ -184,6 +189,12 @@ The publishing jobs run independently once their dependencies pass. Confirm the 
 
 Compare the published notes with `python3 scripts/changelog.py extract 0.10.0`
 in the tagged checkout, substituting the released version.
+
+Download the three archives and checksum files to an empty directory. Each
+build verifies its checksum and checks for LF line endings before upload.
+On macOS run `shasum -a 256 -c *.sha256`. On Linux run `sha256sum -c *.sha256`.
+For the Windows checksum in v0.10.0, strip the carriage return before checking
+on macOS with `tr -d '\r' < ssh-channels-hub-x86_64-pc-windows-msvc.zip.sha256 | shasum -a 256 -c -`.
 
 ### 5. Release safeguards
 
@@ -362,6 +373,8 @@ cargo publish --dry-run --locked --registry crates-io
 
 CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过；release tag push 会执行实际发布。
 
+PR 的 macOS 和 Windows 构建任务同时验证对应平台的 wheel，每个平台只排队一次。Linux 的 manylinux wheel 单独构建。标签和手动触发仍使用三个独立的 wheel 任务并上传产物，发布时可单独重试失败的 wheel。
+
 ### 4. 发版流程
 
 #### 4.1 切换到发版分支
@@ -419,6 +432,8 @@ cargo release 0.2.2 --execute
    - <https://pypi.org/project/ssh-channels-hub/> 出现新版本和 3 份 wheel
 
 在对应标签的检出目录运行 `python3 scripts/changelog.py extract 0.10.0`，将版本替换为实际发布版本，逐项核对 GitHub Release 正文。
+
+把三个归档和校验文件下载到空目录。构建任务在上传前验证 SHA-256 和 LF 换行。macOS 可运行 `shasum -a 256 -c *.sha256`，Linux 可运行 `sha256sum -c *.sha256`。在 macOS 上核验 v0.10.0 的 Windows 校验文件时，先去掉回车字符，运行 `tr -d '\r' < ssh-channels-hub-x86_64-pc-windows-msvc.zip.sha256 | shasum -a 256 -c -`。
 
 ### 5. 防呆机制
 
