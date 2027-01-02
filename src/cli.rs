@@ -145,6 +145,12 @@ unparseable ports, and hosts that need a password but have no
     config: Option<PathBuf>,
   },
 
+  /// Inspect the configuration offline.
+  Config {
+    #[command(subcommand)]
+    command: ConfigCommand,
+  },
+
   /// List configured channels without contacting the daemon.
   List {
     #[arg(long)]
@@ -249,4 +255,14 @@ pub struct StatusView {
   /// Show failed or reconnecting channels and degraded gateways.
   #[arg(long)]
   pub failed: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ConfigCommand {
+  /// Print explicit configuration without authentication overrides.
+  Expand {
+    /// Print JSON instead of TOML.
+    #[arg(long)]
+    json: bool,
+  },
 }

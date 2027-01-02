@@ -6,6 +6,8 @@
 
 ### 1. Scope
 
+Host groups preserve source order and flatten into the same channel array as classic definitions. The offline expansion command serializes only explicitly allowed fields.
+
 Channel shorthand normalizes to explicit ConnectionConfig fields before SSH resolution. CLI add uses the same forwarding parser. Runtime grouping and recovery use the normalized routes.
 
 SSH Channels Hub is a Tokio-based CLI service that maintains configured SSH
@@ -170,6 +172,8 @@ For detailed execution sequences, see [Workflows](./workflow.md).
 ## 中文
 
 ### 1. 范围
+
+主机分组保留声明顺序，展开到与传统写法相同的通道数组。离线展开命令仅序列化明确允许的字段。
 
 配置简写在解析 SSH 别名前展开为 ConnectionConfig 字段。CLI 添加命令共用端口映射解析器，会话分组与重连使用展开后的路由。
 

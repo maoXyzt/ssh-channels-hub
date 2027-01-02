@@ -44,6 +44,7 @@ pub fn cli_main(name: &'static str) -> AnyhowResult<()> {
       cli.command,
       Commands::Status { json: true, .. }
         | Commands::Validate { json: true, .. }
+        | Commands::Config { .. }
         | Commands::List { json: true }
         | Commands::Test { json: true }
         | Commands::Doctor { json: true, .. }
@@ -120,6 +121,9 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
         handle_validate(&config.unwrap_or(config_path), strict, json, &mut report).map(|_| ());
       report.finish(result, json)?;
     }
+    Commands::Config {
+      command: cli::ConfigCommand::Expand { json },
+    } => tokio::task::spawn_blocking(move || channels::expand(&config_path, json)).await??,
     Commands::List { json } => {
       tokio::task::spawn_blocking(move || channels::list(&config_path, json)).await??
     }
@@ -130,8 +134,8 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       reverse,
     } => {
       tokio::task::spawn_blocking(move || {
-        let channel = channels::forward(name, host, local, reverse)?;
-        channels::edit(&config_path, &channel.name, Some(&channel))
+        let (channel, spec) = channels::forward(name, host, local, reverse)?;
+        channels::edit(&config_path, &channel.name, Some((&channel, &spec)))
       })
       .await??
     }

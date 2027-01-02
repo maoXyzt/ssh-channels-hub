@@ -1,5 +1,12 @@
 # Share one SSH session for two forwards and use a second server for Redis.
 
+# The equivalent grouped configuration in v0.13.0 (use instead of the tables below)
+# [hosts.my-server]
+# web = { L = "18080:80" }
+# dev = { R = "13000:3000" }
+# [hosts.other-server]
+# redis = { L = "16379:6379" }
+
 # In v0.13.0 keep each name and hostname and replace direction/local/remote
 # with L = "18080:80", R = "13000:3000" and L = "16379:6379" respectively.
 # Define both aliases and run a local development site on port 3000.

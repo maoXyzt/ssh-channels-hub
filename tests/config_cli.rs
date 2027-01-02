@@ -799,3 +799,147 @@ remote="0.0.0.0:8081"
     );
   }
 }
+
+#[test]
+fn grouped_expand_is_offline_redacted_and_round_trips() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let src = r#"ssh_config="absent"
+[auth.prod]
+password="do-not-print"
+passphrase="do-not-print"
+[web]
+enabled=false
+[reconnection]
+max_retries=7
+[[channels]]
+name="legacy"
+host="prod"
+L=3000
+[hosts.prod]
+z = { L="auto:5432" }
+a = { mixed=1080 }
+[hosts."stage.example".gateway]
+mode="http-gateway"
+local="https://upstream"
+remote=8080
+[hosts."stage.example".gateway.gateway_timeouts]
+connect_secs=5
+"#;
+  fs::write(&path, src).unwrap();
+  let output = run(&dir, &["config", "expand"]);
+  assert!(output.status.success(), "{output:?}");
+  let text = String::from_utf8(output.stdout).unwrap();
+  assert!(!text.contains("do-not-print") && !text.contains("[auth") && !text.contains("[hosts"));
+  let expanded: toml::Value = toml::from_str(&text).unwrap();
+  assert_eq!(
+    expanded["channels"][1]["local"].as_str(),
+    Some("127.0.0.1:0")
+  );
+  let json = run(&dir, &["config", "expand", "--json"]);
+  assert!(json.status.success() && !format!("{json:?}").contains("do-not-print"));
+  let data: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+  assert!(data.get("auth").is_none());
+  assert_eq!(data["reconnection"]["max_retries"], 7);
+  assert_eq!(data["web"]["enabled"], false);
+  assert_eq!(data["channels"][3]["gateway_timeouts"]["connect_secs"], 5);
+  assert_eq!(data["channels"][3]["hostname"], "stage.example");
+  let names = data["channels"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .map(|c| c["name"].as_str().unwrap())
+    .collect::<Vec<_>>();
+  assert_eq!(names, ["legacy", "z", "a", "gateway"]);
+  assert_eq!(fs::read_to_string(&path).unwrap(), src);
+  fs::write(&path, text).unwrap();
+  assert_eq!(
+    run(&dir, &["config", "expand", "--json"]).stdout,
+    json.stdout
+  );
+}
+
+#[test]
+fn grouped_edits_preserve_comments_and_quoted_keys() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  for group in [
+    "[hosts.demo]\n'web.v1' = { R = '8080:3000' }",
+    "[hosts.demo.'web.v1']\nR='8080:3000'",
+  ] {
+    let source = format!(
+      "ssh_config='hosts'\n# keep guide\n{group}\n# keep credentials\n[auth.demo]\npassword='test-marker'\n"
+    );
+    fs::write(&path, &source).unwrap();
+    for args in [
+      &["add", "db.v2", "--host", "demo", "-L", "auto:5432"][..],
+      &["remove", "web.v1"],
+      &["validate"],
+    ] {
+      let result = run(&dir, args);
+      assert!(result.status.success(), "{result:?}");
+    }
+    let content = fs::read_to_string(&path).unwrap();
+    assert!(
+      content.contains("# keep guide")
+        && content.contains("# keep credentials")
+        && content.contains("password='test-marker'"),
+      "{content}"
+    );
+    let config: toml::Value = toml::from_str(&content).unwrap();
+    assert_eq!(
+      config["hosts"]["demo"]["db.v2"]["L"].as_str(),
+      Some("auto:5432")
+    );
+    assert!(config["hosts"]["demo"].get("web.v1").is_none());
+    assert!(run(&dir, &["remove", "db.v2"]).status.success());
+    let result = run(&dir, &["add", "again", "--host", "demo", "-L", "5432"]);
+    assert!(result.status.success(), "{result:?}");
+    let roundtrip: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+      roundtrip["hosts"]["demo"]["again"]["L"].as_str(),
+      Some("5432")
+    );
+  }
+}
+
+#[test]
+fn groups_reject_duplicate_or_overridden_identity() {
+  let dir = setup();
+  for input in [
+    "[hosts.a]\nx={L=22}\n[hosts.b]\nx={R=23}",
+    "[[channels]]\nname='x'\nhost='a'\nL=22\n[hosts.a]\nx={R=23}",
+    "[hosts.a]\nx={name='other',L=22}",
+    "[hosts.a]\nx={hostname='other',L=22}",
+    "[hosts.a]\nx={host='other',L=22}",
+    "[hosts.a]\nx={R=80, extra=3}",
+  ] {
+    fs::write(dir.path().join("config.toml"), input).unwrap();
+    assert!(
+      !run(&dir, &["config", "expand"]).status.success(),
+      "{input}"
+    );
+  }
+}
+
+#[test]
+fn unsupported_group_edits_and_invalid_expansion_leave_secrets_private() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let source = "ssh_config='hosts'\nhosts = { demo = { db = { L = 22 } } }\n";
+  fs::write(&path, source).unwrap();
+  for args in [
+    &["remove", "db"][..],
+    &["add", "web", "--host", "demo", "-R", "8080"],
+  ] {
+    let result = run(&dir, args);
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+  }
+  fs::write(&path, "[auth.demo]\npassword='secret-marker").unwrap();
+  for args in [&["config", "expand"][..], &["config", "expand", "--json"]] {
+    let result = run(&dir, args);
+    assert!(!result.status.success() && result.stdout.is_empty());
+    assert!(!format!("{result:?}").contains("secret-marker"));
+  }
+}

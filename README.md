@@ -116,7 +116,15 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 
 ## Configuration
 
-From v0.13.0, a `[[channels]]` entry can use `host = "prod"` and `L = "auto:5432"` for a dynamic local listener. Use `R = "8080:3000"` for a remote listener. See [short forms](docs/workflow.md#short-forms).
+Group channels by SSH alias in v0.13.0. Preview explicit fields offline with `schub config expand` or `schub config expand --json`. Both omit authentication overrides.
+
+```toml
+[hosts.my-server]
+db = { L = "auto:5432" }
+preview = { R = "8080:3000" }
+```
+
+From v0.13.0, a `[[channels]]` entry can use `host = "my-server"` and `L = "auto:5432"` for a dynamic local listener. Use `R = "8080:3000"` for a remote listener. See [short forms](docs/workflow.md#short-forms).
 
 `config.toml` is looked up in this order (first existing wins):
 

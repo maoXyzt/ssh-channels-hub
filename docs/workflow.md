@@ -94,6 +94,10 @@ Use `--ssh-config FILE` for a custom SSH file. The wizard saves its absolute pat
 
 #### Editing channels
 
+Use `[hosts.prod]` and `db = { L = "auto:5432" }` or write `[hosts.prod.db]` with `L = "auto:5432"` on the next line. Quote keys containing dots, for example `[hosts."prod.example"."db.primary"]`. The keys supply the SSH alias and channel name. Do not repeat either inside the definition. Names must be globally unique in grouped configurations. Classic channels come first, then hosts and their channels in declaration order.
+
+`schub config expand` prints normalized TOML including defaults. Use `--json` for scripts. This offline preview omits all `[auth]` overrides, so keep the original file. It does not check SSH aliases. Run `validate` separately. When a hosts table exists, `add` writes into the relevant group. The editor supports inline channel definitions and nested channel tables. Edit inline host containers manually.
+
 ```sh
 schub list --json
 schub add db --host prod -L 0:localhost:5432
@@ -103,7 +107,7 @@ schub remove preview
 
 Pass `-c FILE` to select an existing file. List reads only configured channels, even offline. Add validates SSH aliases and routes. Use `[BIND:]PORT:HOST:PORT` with bracketed IPv6. The default bind is loopback. The listener comes first for both directions. Remove immediately deletes a single exact match and leaves auth settings alone.
 
-Edit commands require writable regular files with `[[channels]]` tables. Edit inline arrays manually. Changes replace the file atomically and take effect on the next start or restart. Symlinks are refused. On Unix you must own the file and its hard link count must be one. On Unix the replacement is private to the owner. On Windows the editor does not set an owner-only ACL.
+Edit commands require writable regular files with `[[channels]]` or host tables. Edit inline arrays manually. Changes replace the file atomically and take effect on the next start or restart. Symlinks are refused. On Unix you must own the file and its hard link count must be one. On Unix the replacement is private to the owner. On Windows the editor does not set an owner-only ACL.
 
 #### `doctor`
 
@@ -319,6 +323,10 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 #### 编辑通道
 
+在 `[hosts.prod]` 下写 `db = { L = "auto:5432" }`，或在 `[hosts.prod.db]` 下写 `L = "auto:5432"`。含点的键名需要加引号，例如 `[hosts."prod.example"."db.primary"]`。键名提供 SSH 别名与通道名，内部不可重复指定。使用分组时，通道名必须全局唯一。先读取传统通道，再按声明顺序读取主机和各自的通道。
+
+`schub config expand` 输出含默认值的完整 TOML，可加 `--json`。离线预览省略全部 `[auth]`，请保留原文件。检查 SSH 别名仍需运行 `validate`。已有 hosts 表时，`add` 会写入对应分组。支持内联通道和嵌套通道表，内联主机容器需手动修改。
+
 ```sh
 schub list --json
 schub add db --host prod -L 0:localhost:5432
@@ -328,7 +336,7 @@ schub remove preview
 
 用 `-c FILE` 指定已有文件。列出通道无需连接服务。添加时会检查 SSH 别名和路由。格式为 `[绑定地址:]监听端口:目标主机:目标端口`，IPv6 用方括号，默认监听回环地址。两个方向都先写监听端。删除立即生效于配置文件，要求名称完全匹配且唯一，保留认证配置。
 
-编辑命令要求可写普通文件和 `[[channels]]` 表，内联数组需手动修改。配置通过原子替换保存，不支持符号链接。Unix 下文件必须归当前用户所有，且硬链接数为 1。Unix 下替换后的文件仅当前用户可读写。Windows 下编辑器不会设置仅允许属主访问的 ACL。下次启动或重启后服务才会应用变更。
+编辑命令要求可写普通文件和 `[[channels]]` 或主机表，内联数组需手动修改。配置通过原子替换保存，不支持符号链接。Unix 下文件必须归当前用户所有，且硬链接数为 1。Unix 下替换后的文件仅当前用户可读写。Windows 下编辑器不会设置仅允许属主访问的 ACL。下次启动或重启后服务才会应用变更。
 
 #### `doctor`
 
