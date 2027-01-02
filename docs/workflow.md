@@ -94,11 +94,11 @@ Use `--ssh-config FILE` for a custom SSH file. The wizard saves its absolute pat
 
 #### Editing channels
 
-Channels default to `enabled = true`. Run `schub disable NAME` to retain a definition while excluding it from SSH resolution, listener checks, diagnostics and readiness on the next start. Structural validation and name uniqueness still apply. Use `schub list --all` to inspect both states. `schub enable NAME` validates the active configuration before saving. Neither command changes a live service. Restart with the same configuration path to apply changes. A service with no active channels is not ready.
+Channels default to `enabled = true`. Run `schub disable NAME` to retain a definition while excluding it from SSH resolution, listener checks, diagnostics and readiness on the next start. Structural validation and name checks still apply to disabled entries. IPC avoids their fixed local TCP ports, and diagnostics still check for stale IPC metadata pointing to those ports. Use `schub list --all` to inspect both states. `schub enable NAME` validates the active configuration before saving. Neither command changes a live service. Restart with the same configuration path to apply changes. A service with no active channels is not ready.
 
-Use `[hosts.prod]` and `db = { L = "auto:5432" }` or write `[hosts.prod.db]` with `L = "auto:5432"` on the next line. Quote keys containing dots, for example `[hosts."prod.example"."db.primary"]`. The keys supply the SSH alias and channel name. Do not repeat either inside the definition. Names must be globally unique in grouped configurations. Classic channels come first, then hosts and their channels in declaration order.
+Use `[hosts.prod]` and `db = { L = "auto:5432" }` or write `[hosts.prod.db]` with `L = "auto:5432"` on the next line. Quote keys containing dots, for example `[hosts."prod.example"."db.primary"]`. The keys supply the SSH alias and channel name. Do not repeat either inside the definition. Any `[hosts]` table, even an empty one, requires globally unique names across both formats. With only `[[channels]]`, `validate` warns about duplicate names and `validate --strict` rejects them. Editing a channel by name requires a unique match. Classic channels come first, then hosts and their channels in declaration order.
 
-`schub config expand` prints normalized TOML including defaults. Use `--json` for scripts. This offline preview omits all `[auth]` overrides, so keep the original file. It does not check SSH aliases. Run `validate` separately. When a hosts table exists, `add` writes into the relevant group. The editor supports inline channel definitions and nested channel tables. Edit inline host containers manually.
+`schub config expand` prints normalized TOML with configuration defaults such as `enabled = true`. Runtime defaults such as the 300-second HTTP gateway response header timeout remain implicit when omitted. Use `--json` for scripts. This offline preview omits all `[auth]` overrides, so keep the original file. It does not check SSH aliases. Run `validate` separately. When a hosts table exists, `add` writes into the relevant group. The editor supports inline channel definitions and nested channel tables. Edit inline host containers manually.
 
 ```sh
 schub list --json
@@ -325,11 +325,11 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 #### 编辑通道
 
-通道默认 `enabled = true`。执行 `schub disable NAME` 会保留定义，下次启动时跳过该通道的 SSH 解析、监听检查、诊断和就绪判断。配置结构及名称仍需合法。用 `schub list --all` 查看两种状态。`schub enable NAME` 在保存前检查启用后的配置。两个命令均不改变运行中的服务，请使用同一配置路径重启。没有启用通道时服务不会就绪。
+通道默认 `enabled = true`。执行 `schub disable NAME` 会保留定义，下次启动时跳过该通道的 SSH 解析、监听检查、诊断和就绪判断。配置结构及名称仍需合法。IPC 会避开禁用通道的固定本地 TCP 监听端口，诊断命令仍会检查过期的 IPC 端口文件是否指向这些端口。用 `schub list --all` 查看两种状态。`schub enable NAME` 在保存前检查启用后的配置。两个命令均不改变运行中的服务，请使用同一配置路径重启。没有启用通道时服务不会就绪。
 
-在 `[hosts.prod]` 下写 `db = { L = "auto:5432" }`，或在 `[hosts.prod.db]` 下写 `L = "auto:5432"`。含点的键名需要加引号，例如 `[hosts."prod.example"."db.primary"]`。键名提供 SSH 别名与通道名，内部不可重复指定。使用分组时，通道名必须全局唯一。先读取传统通道，再按声明顺序读取主机和各自的通道。
+在 `[hosts.prod]` 下写 `db = { L = "auto:5432" }`，或在 `[hosts.prod.db]` 下写 `L = "auto:5432"`。含点的键名需要加引号，例如 `[hosts."prod.example"."db.primary"]`。键名提供 SSH 别名与通道名，内部不可重复指定。只要存在 `[hosts]` 表，即使为空，两种格式的通道名也必须全局唯一。仅使用 `[[channels]]` 时，`validate` 对重名发出警告，`validate --strict` 则报错。按名称编辑时必须唯一匹配。先读取传统通道，再按声明顺序读取主机和各自的通道。
 
-`schub config expand` 输出含默认值的完整 TOML，可加 `--json`。离线预览省略全部 `[auth]`，请保留原文件。检查 SSH 别名仍需运行 `validate`。已有 hosts 表时，`add` 会写入对应分组。支持内联通道和嵌套通道表，内联主机容器需手动修改。
+`schub config expand` 输出展开后的 TOML，包含 `enabled = true` 等配置默认值。未指定的运行时默认值（如 HTTP 网关的 300 秒响应头超时）不会写入输出。命令可加 `--json`。离线预览省略全部 `[auth]`，请保留原文件。检查 SSH 别名仍需运行 `validate`。已有 hosts 表时，`add` 会写入对应分组。支持内联通道和嵌套通道表，内联主机容器需手动修改。
 
 ```sh
 schub list --json

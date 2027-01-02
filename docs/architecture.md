@@ -95,7 +95,7 @@ Load config.toml
 | `local->remote` | Accept TCP or Unix connections | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | Dial the fixed target or handle a proxy request | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately. Custom filenames scope both runtime files and IPC commands. A sibling rejects mismatched commands if a stale port is reused. This check does not authenticate local users.
+The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately. Its loopback port excludes fixed local TCP listener ports, even for disabled channels, so diagnostic clients can keep checking for stale port files. Custom filenames scope both runtime files and IPC commands. A sibling rejects mismatched commands if a stale port is reused. This check does not authenticate local users.
 
 Reverse dispatch keys are TCP ports or exact socket paths. The session publishes the routing table after all registrations finish. If the server assigns the same port more than once, every route using that port fails closed. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
 
@@ -257,7 +257,7 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 | `local->remote` | 接受 TCP 或 Unix 连接 | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | 连接固定目标或处理代理请求 | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-通道快照在同一个锁内更新健康状态和监听地址，断开时清除实际监听地址。IPC 另行保留配置的端点。自定义文件名同时区分运行文件和 IPC 命令，避免端口被复用时误操作同目录的其他实例。此检查不提供本地身份认证。
+通道快照在同一个锁内更新健康状态和监听地址，断开时清除实际监听地址。IPC 另行保留配置的端点。选择回环端口时会避开所有已配置的固定本地 TCP 监听端口，包括禁用通道的端口，以保留诊断客户端对过期端口文件的检查。自定义文件名同时区分运行文件和 IPC 命令，避免端口被复用时误操作同目录的其他实例。此检查不提供本地身份认证。
 
 反向路由按 TCP 端口或精确套接字路径分流。Unix 监听注册被拒时，该通道在当前会话中标为失败，即使在重连期间也不会因此触发会话恢复。下次建立新会话时会重新尝试注册。此前成功的 TCP 监听再次注册被拒时可能触发会话恢复。只有固定转发支持 Unix 端点。
 

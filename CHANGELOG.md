@@ -11,7 +11,8 @@ Unix socket destinations are unaffected.
 Existing `[[channels]]` definitions default to enabled. Use `schub list --all`
 to include disabled entries. Run `schub config expand` to inspect explicit
 fields offline. Its output omits authentication overrides, so keep your original
-configuration. Grouped files require globally unique channel names.
+configuration. A `[hosts]` table, even an empty one, requires globally unique channel names.
+With only `[[channels]]`, use `schub validate --strict` to catch duplicate names.
 
 Rust callers constructing `ConnectionConfig` must set `enabled: true` to retain
 existing behavior. Exhaustive matches on `cli::Commands` should handle `Config`,
