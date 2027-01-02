@@ -358,6 +358,8 @@ struct ServiceStatusWire {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ChannelStatusWire {
   #[serde(default)]
+  activity: service::ChannelActivity,
+  #[serde(default)]
   session: Option<service::SessionDiagnostics>,
   #[serde(default)]
   listener: Option<config::Endpoint>,
@@ -387,17 +389,18 @@ fn service_state_label(s: &ServiceState) -> &'static str {
 }
 
 fn channel_status_to_wire(c: &service::ChannelStatus) -> ChannelStatusWire {
-  let (health, attempt, last_error) = match &c.health {
-    service::ChannelHealth::Stopped => ("Stopped", 0, String::new()),
-    service::ChannelHealth::Connecting { attempt } => ("Connecting", *attempt, String::new()),
-    service::ChannelHealth::Connected => ("Connected", 0, String::new()),
-    service::ChannelHealth::Reconnecting {
+  use service::ChannelHealth;
+  let (attempt, last_error) = match &c.health {
+    ChannelHealth::Connecting { attempt } => (*attempt, String::new()),
+    ChannelHealth::Reconnecting {
       attempt,
       last_error,
-    } => ("Reconnecting", *attempt, last_error.clone()),
-    service::ChannelHealth::Failed { error } => ("Failed", 0, error.clone()),
+    } => (*attempt, last_error.clone()),
+    ChannelHealth::Failed { error } => (0, error.clone()),
+    _ => (0, String::new()),
   };
   ChannelStatusWire {
+    activity: c.activity.clone(),
     session: c.session.clone(),
     listener: c.listener.clone(),
     name: c.name.clone(),
@@ -406,7 +409,7 @@ fn channel_status_to_wire(c: &service::ChannelStatus) -> ChannelStatusWire {
     direction: c.direction.as_arrow().to_string(),
     local: c.local.clone(),
     remote: c.remote.clone(),
-    health: health.to_string(),
+    health: c.health.label().to_owned(),
     attempt,
     last_error,
   }
@@ -433,6 +436,7 @@ fn wire_to_channel_status(w: ChannelStatusWire) -> AnyhowResult<service::Channel
     other => return Err(anyhow::anyhow!("Unknown health in IPC: {}", other)),
   };
   Ok(service::ChannelStatus {
+    activity: w.activity,
     session: w.session,
     listener: w.listener,
     name: w.name,
@@ -717,6 +721,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
             .map(ToString::to_string)
             .unwrap_or_else(|| c.mode.label().into()),
           remote: c.remote.to_string(),
+          activity: Default::default(),
           listener: None,
           session: None,
           health: service::ChannelHealth::Stopped,
@@ -1361,6 +1366,7 @@ mod tests {
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
     ChannelStatus {
+      activity: Default::default(),
       listener: None,
       session: None,
       name: name.to_string(),

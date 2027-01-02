@@ -293,6 +293,14 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
         )
       })
       .unwrap_or_default();
+    let activity = if channel.activity.events.is_empty() {
+      String::new()
+    } else {
+      format!(
+        r#"<small class="health-detail">{}</small>"#,
+        escape_html(&channel.activity.to_string())
+      )
+    };
     let detail = detail
       .or_else(|| channel.session.as_ref().map(ToString::to_string))
       .map(|value| {
@@ -305,7 +313,7 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
 
     let _ = write!(
       rows,
-      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}{host_note}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}</td><td class=\"action\">{}</td></tr>",
+      "<tr><td class=\"channel\" data-label=\"Channel\"><strong>{}</strong>{mode_badge}<span class=\"direction {}\"><i aria-hidden=\"true\">{}</i><b>{}</b><code>{}</code></span></td><td class=\"route-cell\" data-label=\"Route\"><div class=\"route {}\"><div class=\"endpoint local\"><span>{local_label}</span><code>{}</code></div><div class=\"rail {}\" aria-label=\"{}\"><i></i><b aria-hidden=\"true\">{}</b></div><div class=\"endpoint remote\"><span>{remote_label}{host_note}</span><code>{}</code><small class=\"ssh-host\">SSH host <b>{}</b></small></div></div></td><td class=\"health-cell\" data-label=\"SSH health\"><span class=\"health {}\"><i></i>{}</span>{}{activity}</td><td class=\"action\">{}</td></tr>",
       escape_html(&channel.name),
       direction_class,
       direction_arrow,
@@ -430,6 +438,7 @@ mod tests {
       let status = ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          activity: Default::default(),
           listener: Some(crate::config::Endpoint::tcp("127.0.0.1", 4321)),
           session: None,
           name: "dynamic".into(),
@@ -467,6 +476,14 @@ mod tests {
       state: ServiceState::Running,
       channels: vec![
         ChannelStatus {
+          activity: crate::service::ChannelActivity {
+            sent_bytes: 10,
+            received_bytes: 20,
+            events: vec![crate::service::ChannelEvent {
+              unix_secs: 123,
+              health: "<test>".into(),
+            }],
+          },
           listener: None,
           session: Some(crate::service::SessionDiagnostics {
             active_relays: 2,
@@ -483,6 +500,7 @@ mod tests {
           health: ChannelHealth::Connected,
         },
         ChannelStatus {
+          activity: Default::default(),
           listener: None,
           session: None,
           name: "reverse".into(),
@@ -505,6 +523,7 @@ mod tests {
         ssh_config_path: "/tmp/ssh<&>/config".into(),
       },
     );
+    assert!(page.contains("Sent 10 B · Received 20 B · &lt;test&gt;"));
     assert!(page.contains("web &lt;prod&gt;"));
     assert!(page.contains("2 active · RTT 42 ms · KEX &lt;fixture&gt;"));
     assert!(page.contains("href=\"http://127.0.0.1:8080\""));
@@ -539,6 +558,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          activity: Default::default(),
           listener: None,
           session: None,
           name: "gateway <prod>".into(),
@@ -581,6 +601,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          activity: Default::default(),
           listener: None,
           session: None,
           name: "db".into(),

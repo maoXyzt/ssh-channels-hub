@@ -293,6 +293,31 @@ remote = "unix:/run/service.sock"
       let snapshot: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
       assert_eq!(snapshot["ready"], false);
       assert_eq!(snapshot["state"], "Running");
+      let activity = |name: &str| {
+        &snapshot["channels"]
+          .as_array()
+          .unwrap()
+          .iter()
+          .find(|c| c["name"] == name)
+          .unwrap()["activity"]
+      };
+      let bytes = 4 * (round + 1);
+      for (name, sent, received) in [
+        ("direct", bytes, bytes),
+        ("reverse", bytes, bytes),
+        ("tcp-to-unix", 0, bytes),
+        ("unix-to-tcp", bytes, 0),
+        ("occupied", 0, 0),
+      ] {
+        assert_eq!(activity(name)["sent_bytes"], sent, "{name}");
+        assert_eq!(activity(name)["received_bytes"], received, "{name}");
+      }
+      let events = activity("direct")["events"].as_array().unwrap();
+      assert_eq!(events.last().unwrap()["health"], "Connected");
+      assert!(events.last().unwrap()["unix_secs"].as_u64().unwrap() > 0);
+      if round == 1 {
+        assert!(events.iter().any(|e| e["health"] == "Reconnecting"));
+      }
       let assigned = query("tcp-to-unix").output().await.unwrap();
       assert!(assigned.status.success(), "{assigned:?}");
       assert_eq!(

@@ -43,6 +43,16 @@ pub enum ChannelHealth {
 }
 
 impl ChannelHealth {
+  pub fn label(&self) -> &'static str {
+    match self {
+      Self::Stopped => "Stopped",
+      Self::Connecting { .. } => "Connecting",
+      Self::Connected => "Connected",
+      Self::Reconnecting { .. } => "Reconnecting",
+      Self::Failed { .. } => "Failed",
+    }
+  }
+
   /// True when the SSH session is up and the channel is actively serving.
   /// `status` uses this for the aggregate `connected / total` ratio.
   pub fn is_connected(&self) -> bool {
@@ -99,10 +109,40 @@ impl std::fmt::Display for SessionDiagnostics {
   }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ChannelEvent {
+  pub unix_secs: u64,
+  pub health: String,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ChannelActivity {
+  pub sent_bytes: u64,
+  pub received_bytes: u64,
+  pub events: Vec<ChannelEvent>,
+}
+
+impl std::fmt::Display for ChannelActivity {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(
+      f,
+      "Sent {} B · Received {} B",
+      self.sent_bytes, self.received_bytes
+    )?;
+    for (i, event) in self.events.iter().enumerate() {
+      let sep = if i == 0 { " · " } else { " → " };
+      write!(f, "{sep}{}", event.health)?;
+    }
+    Ok(())
+  }
+}
+
 /// One row in `ServiceStatus.channels` — captures everything `status` and
 /// `--watch` need to render a channel without re-reading config.toml.
 #[derive(Debug, Clone)]
 pub struct ChannelStatus {
+  pub activity: ChannelActivity,
   pub name: String,
   pub hostname: String,
   pub direction: Direction,
