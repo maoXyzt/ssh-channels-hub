@@ -11,7 +11,7 @@ use crate::config::{
   ReconnectionConfig,
 };
 use crate::error::{AppError, Result};
-use crate::http_gateway::HttpGateway;
+use crate::http_gateway::{HttpGateway, SessionGateways};
 use crate::service::{ChannelActivity, ChannelEvent, ChannelHealth, ChannelStatus};
 use crate::ssh_config;
 use jump_stream::JumpStream;
@@ -801,6 +801,8 @@ impl SshManager {
     let (jumps, mut session) = connect_via_chain(route, handler).await?;
     drop(handshake_permit);
 
+    let gateways = SessionGateways::default();
+
     let mut pending = Vec::new();
     for ((config, channel_health), has_ever_connected) in
       configs.iter().zip(&health).zip(has_ever_connected)
@@ -816,6 +818,7 @@ impl SshManager {
       ) {
         match register_reverse(
           &mut session,
+          &gateways,
           config,
           has_ever_connected,
           channel_traffic(channel_health),
@@ -1117,6 +1120,7 @@ fn established_session_outcome(error: AppError) -> Result<()> {
 /// Register one remote forward on an already-authenticated shared session.
 async fn register_reverse(
   session: &mut client::Handle<ClientHandler>,
+  gateways: &SessionGateways,
   config: &ChannelConfig,
   has_ever_connected: &AtomicBool,
   traffic: Traffic,
@@ -1139,7 +1143,9 @@ async fn register_reverse(
           ReverseTarget::Fixed(Endpoint::tcp(local_connect_host, *local_connect_port))
         }
         ChannelMode::HttpGateway => ReverseTarget::HttpGateway(Box::new(
-          HttpGateway::new(local_connect_host, *local_connect_port)
+          gateways
+            .gateway(local_connect_host, *local_connect_port)
+            .await
             .map_err(AppError::SshChannel)?,
         )),
         _ => {

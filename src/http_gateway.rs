@@ -22,7 +22,47 @@ pub(crate) const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
-type GatewayClient = Client<HttpsConnector<HttpConnector>, GatewayBody>;
+type Connector = HttpsConnector<HttpConnector>;
+type GatewayClient = Client<Connector, GatewayBody>;
+
+fn native_connector() -> Result<Connector, String> {
+  Ok(
+    HttpsConnectorBuilder::new()
+      .with_provider_and_native_roots(default_provider())
+      .map_err(|error| format!("Failed to load native TLS roots: {error}"))?
+      .https_only()
+      .enable_http1()
+      .build(),
+  )
+}
+
+#[derive(Default)]
+pub(crate) struct SessionGateways {
+  // Cache load failures too so sibling routes do not repeat a failing system lookup.
+  connector: tokio::sync::OnceCell<Result<Connector, String>>,
+}
+
+impl SessionGateways {
+  async fn connector(
+    &self,
+    load: impl FnOnce() -> Result<Connector, String> + Send + 'static,
+  ) -> Result<Connector, String> {
+    self
+      .connector
+      .get_or_init(|| async {
+        tokio::task::spawn_blocking(load)
+          .await
+          .map_err(|error| format!("TLS connector task failed: {error}"))?
+      })
+      .await
+      .clone()
+  }
+
+  pub(crate) async fn gateway(&self, host: &str, port: u16) -> Result<HttpGateway, String> {
+    let connector = self.connector(native_connector).await?;
+    HttpGateway::with_connector(host, port, Scheme::HTTPS, connector)
+  }
+}
 
 #[derive(Clone)]
 pub struct HttpGateway {
@@ -34,32 +74,16 @@ pub struct HttpGateway {
 }
 
 impl HttpGateway {
+  #[allow(dead_code)] // Public library API, unused by the CLI.
   pub fn new(host: &str, port: u16) -> Result<Self, String> {
-    let connector = HttpsConnectorBuilder::new()
-      .with_provider_and_native_roots(default_provider())
-      .map_err(|error| format!("Failed to load native TLS roots: {error}"))?
-      .https_only()
-      .enable_http1()
-      .build();
-    Self::with_connector(host, port, Scheme::HTTPS, connector)
-  }
-
-  #[cfg(test)]
-  fn new_http_for_test(host: &str, port: u16) -> Self {
-    let connector = HttpsConnectorBuilder::new()
-      .with_provider_and_native_roots(default_provider())
-      .unwrap()
-      .https_or_http()
-      .enable_http1()
-      .build();
-    Self::with_connector(host, port, Scheme::HTTP, connector).unwrap()
+    Self::with_connector(host, port, Scheme::HTTPS, native_connector()?)
   }
 
   fn with_connector(
     host: &str,
     port: u16,
     scheme: Scheme,
-    connector: HttpsConnector<HttpConnector>,
+    connector: Connector,
   ) -> Result<Self, String> {
     let authority_text = if host.contains(':') {
       format!("[{host}]:{port}")
@@ -379,8 +403,71 @@ mod tests {
     body: Bytes,
   }
 
+  fn test_connector() -> Connector {
+    let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+    roots
+      .add(tokio_rustls::rustls::pki_types::CertificateDer::from(
+        include_bytes!("../tests/fixtures/tls/localhost.der").to_vec(),
+      ))
+      .unwrap();
+    let config =
+      tokio_rustls::rustls::ClientConfig::builder_with_provider(default_provider().into())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    HttpsConnectorBuilder::new()
+      .with_tls_config(config)
+      .https_or_http()
+      .enable_http1()
+      .build()
+  }
+
+  fn test_gateway(host: &str, port: u16, scheme: Scheme) -> HttpGateway {
+    HttpGateway::with_connector(host, port, scheme, test_connector()).unwrap()
+  }
+
+  #[tokio::test]
+  async fn session_loads_roots_off_worker_and_reuses_connector_for_distinct_routes() {
+    let session = SessionGateways::default();
+    let worker = std::thread::current().id();
+    session
+      .connector(move || {
+        assert_ne!(std::thread::current().id(), worker);
+        Ok(test_connector())
+      })
+      .await
+      .unwrap();
+    session
+      .connector(|| panic!("unexpected second load"))
+      .await
+      .unwrap();
+    let first = session.gateway("first.invalid", 443).await.unwrap();
+    let second = session.gateway("second.invalid", 8443).await.unwrap();
+    assert_eq!(first.host_header, "first.invalid");
+    assert_eq!(second.host_header, "second.invalid:8443");
+  }
+
+  #[tokio::test]
+  async fn failed_root_load_is_scoped_to_one_session() {
+    let session = SessionGateways::default();
+    assert!(
+      session
+        .connector(|| Err("missing roots".into()))
+        .await
+        .is_err()
+    );
+    assert_eq!(
+      session.gateway("localhost", 443).await.err().unwrap(),
+      "missing roots"
+    );
+    let next = SessionGateways::default();
+    next.connector(|| Ok(test_connector())).await.unwrap();
+    assert!(next.gateway("localhost", 443).await.is_ok());
+  }
+
   async fn connect_gateway(port: u16) -> (TestClient, JoinHandle<()>, JoinHandle<()>) {
-    let gateway = HttpGateway::new_http_for_test("127.0.0.1", port);
+    let gateway = test_gateway("127.0.0.1", port, Scheme::HTTP);
     let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
     let gateway_task = tokio::spawn(async move {
       let _ = gateway
@@ -640,8 +727,11 @@ mod tests {
   async fn rejects_http10_upgrade_before_contacting_upstream() {
     tokio::time::timeout(Duration::from_secs(5), async {
       let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-      let gateway =
-        HttpGateway::new_http_for_test("127.0.0.1", listener.local_addr().unwrap().port());
+      let gateway = test_gateway(
+        "127.0.0.1",
+        listener.local_addr().unwrap().port(),
+        Scheme::HTTP,
+      );
       let (mut client, server) = tokio::io::duplex(4096);
       let task = tokio::spawn(async move {
         gateway
@@ -676,8 +766,6 @@ mod tests {
       let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
       let port = listener.local_addr().unwrap().port();
       let certificate = tokio_rustls::rustls::pki_types::CertificateDer::from(include_bytes!("../tests/fixtures/tls/localhost.der").to_vec());
-      let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-      roots.add(certificate.clone()).unwrap();
       let tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(default_provider().into())
           .with_safe_default_protocol_versions().unwrap()
         .with_no_client_auth()
@@ -706,11 +794,8 @@ mod tests {
         assert_eq!(&frame, b"\x81\x82\x01\x02\x03\x04ik");
       });
       let gateway = if use_tls {
-        let config = tokio_rustls::rustls::ClientConfig::builder_with_provider(default_provider().into())
-          .with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
-        let connector = HttpsConnectorBuilder::new().with_tls_config(config).https_only().enable_http1().build();
-        HttpGateway::with_connector("localhost", port, Scheme::HTTPS, connector).unwrap()
-      } else { HttpGateway::new_http_for_test("127.0.0.1", port) };
+        test_gateway("localhost", port, Scheme::HTTPS)
+      } else { test_gateway("127.0.0.1", port, Scheme::HTTP) };
       let (mut client, server) = tokio::io::duplex(4096);
       let gateway_task = tokio::spawn(async move {
         gateway.serve_connection(server, "websocket-test".into()).await.unwrap();
@@ -801,17 +886,17 @@ mod tests {
 
   #[test]
   fn host_header_omits_only_the_scheme_default_port() {
-    let default_https = HttpGateway::new("gateway.internal", 443).unwrap();
+    let default_https = test_gateway("gateway.internal", 443, Scheme::HTTPS);
     assert_eq!(default_https.host_header, "gateway.internal");
     assert_eq!(default_https.upstream_label, "gateway.internal:443");
 
-    let custom_https = HttpGateway::new("gateway.internal", 8443).unwrap();
+    let custom_https = test_gateway("gateway.internal", 8443, Scheme::HTTPS);
     assert_eq!(custom_https.host_header, "gateway.internal:8443");
 
-    let default_https_ipv6 = HttpGateway::new("::1", 443).unwrap();
+    let default_https_ipv6 = test_gateway("::1", 443, Scheme::HTTPS);
     assert_eq!(default_https_ipv6.host_header, "[::1]");
 
-    let default_http = HttpGateway::new_http_for_test("gateway.internal", 80);
+    let default_http = test_gateway("gateway.internal", 80, Scheme::HTTP);
     assert_eq!(default_http.host_header, "gateway.internal");
   }
 }
