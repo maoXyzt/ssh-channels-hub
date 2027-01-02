@@ -105,6 +105,8 @@ Each route keeps its own connection pool and applies its connection and response
 
 ### 5. Concurrency and state
 
+Each gateway writes a bounded summary to its channel runtime under a short synchronous lock after awaiting headers. The summary survives SSH reconnects, stores no URLs or credentials and never triggers retries.
+
 Per-channel atomic counters track bytes read from and written to SSH streams, including proxy negotiation and HTTP headers. SSH framing and encryption overhead are excluded. The runtime keeps a bounded history of eight distinct consecutive health transitions, without error payloads. Both counters and history outlive individual SSH sessions.
 
 Each terminal session probes SSH RTT after setup and 30 seconds after the previous probe completes. A five-second timeout clears the sample without triggering recovery. Only one ping can be outstanding. Relay guards count live forwards only. The key exchange callback records algorithm names and ignores the secret.
@@ -258,6 +260,8 @@ HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 网关复用 HTTPS 连接器或加载错误，重连后重新加载。每条通道保留独立的连接池，分别应用各自的连接和响应头超时。
 
 ### 5. 并发与状态
+
+网关在等待响应头结束后短暂持有同步锁，更新通道运行时内固定大小的摘要。摘要跨 SSH 重连保留，不保存 URL 或凭证，不触发重试。
 
 各通道通过原子计数器统计 SSH 通道流的读写字节，包含代理协商和 HTTP 头，排除 SSH 帧和加密开销。每条通道保留最近八次状态变化，相邻相同状态去重，不保存错误内容。重建 SSH 会话时保留统计和事件。
 

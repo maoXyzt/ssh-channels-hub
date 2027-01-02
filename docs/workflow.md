@@ -141,6 +141,8 @@ instead of being retried.
 Each `SshManager` updates shared per-channel health cells. `ServiceManager`
 aggregates snapshots for two consumers:
 
+- Only HTTP gateways report `channels[].activity.gateway`. Each completed upstream attempt through headers increments `requests`. Local rejections, cancellations before headers, body errors and subsequent WebSocket frames are excluded. Transport or protocol errors, timeouts and HTTP 5xx increment `failures` and set `health` to `degraded`. Other HTTP responses, including 4xx, set it to `healthy`. Before the first result it is `unknown`.
+- `last_status` is the latest valid upstream HTTP code or null on gateway failure. `last_latency_ms` includes setup and upload through headers or failure. `last_observed_unix_secs` dates this observation. `last_error` retains the latest failure category or `http_503`-style code after recovery. These passive observations survive reconnects, reset on restart and do not affect readiness.
 - Read `channels[].activity.sent_bytes` and `received_bytes` from the hub’s perspective. The last eight `events` appear oldest first, with `health` and `unix_secs` (seconds since the Unix epoch). Restarting clears activity.
 - `status --json` reports state, ready, error and channels. Watch mode emits one object per line. For a single check use `status --require-all`. Readiness requires a running service and a nonempty set of connected channels with no failures or pending connections.
 - `wait --timeout 30` polls until ready or exits nonzero on timeout. Add `--channel NAME` for one unambiguous channel. Readiness does not verify upstream applications.
@@ -294,6 +296,8 @@ jitter 指数退避继续恢复；session 成功后两层状态都会重置。
 每个 `SshManager` 更新共享的 channel 健康状态，`ServiceManager` 汇总快照供两个
 消费者使用：
 
+- 仅 HTTP 网关提供 `channels[].activity.gateway`。每次上游请求收到响应头或失败后，`requests` 加一。本地拒绝、响应头前取消、响应体错误和后续 WebSocket 帧不计入。传输或协议错误、超时和 HTTP 5xx 使 `failures` 加一并将 `health` 设为 `degraded`。其他 HTTP 响应（包括 4xx）设为 `healthy`。初始为 `unknown`。
+- `last_status` 为最近一次有效上游 HTTP 状态码，网关失败时为 null。`last_latency_ms` 记录到响应头或失败的耗时，包括建连和上传。`last_observed_unix_secs` 为观测时间。`last_error` 在恢复后保留最近的错误类别或 `http_503` 形式的状态码。重连后保留统计，重启时清零，不影响就绪判断。
 - `channels[].activity.sent_bytes` 和 `received_bytes` 分别从本机视角统计发送和接收字节数。`events` 按从旧到新排列，最多八条，包含 `health` 和 Unix 时间戳 `unix_secs`（秒）。重启后清零。
 - `status --json` 输出 state、ready、error、channels。持续监控时每行一个 JSON 对象。单次检查可用 `status --require-all`，要求服务运行、通道非空且全部已连接。
 - `wait --timeout 30` 轮询至就绪，超时返回非零退出码。加 `--channel NAME` 只等待指定的唯一通道。就绪检查不验证上游应用。

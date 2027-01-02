@@ -293,7 +293,7 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
         )
       })
       .unwrap_or_default();
-    let activity = if channel.activity.events.is_empty() {
+    let activity = if channel.activity.is_empty() {
       String::new()
     } else {
       format!(
@@ -477,6 +477,7 @@ mod tests {
       channels: vec![
         ChannelStatus {
           activity: crate::service::ChannelActivity {
+            gateway: None,
             sent_bytes: 10,
             received_bytes: 20,
             events: vec![crate::service::ChannelEvent {
@@ -558,7 +559,15 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
-          activity: Default::default(),
+          activity: crate::service::ChannelActivity {
+            gateway: Some(crate::http_gateway::GatewayStats {
+              last_error: Some("<tls>".into()),
+              requests: 3,
+              failures: 1,
+              ..Default::default()
+            }),
+            ..Default::default()
+          },
           listener: None,
           session: None,
           name: "gateway <prod>".into(),
@@ -576,6 +585,7 @@ mod tests {
       },
     );
     assert!(page.contains("gateway &lt;prod&gt;"));
+    assert!(page.contains("requests 3 · failures 1 · last error &lt;tls&gt;"));
     assert!(page.contains("HTTP Gateway · TLS"));
     assert!(page.contains("HTTPS upstream"));
     assert!(page.contains("Remote HTTP listener"));

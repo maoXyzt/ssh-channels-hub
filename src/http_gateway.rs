@@ -1,3 +1,6 @@
+pub mod stats;
+pub(crate) use stats::GatewayMetrics;
+pub use stats::GatewayStats;
 mod upstream;
 use crate::config::GatewayTimeouts;
 use bytes::Bytes;
@@ -79,6 +82,7 @@ pub struct HttpGateway {
   host_header: HeaderValue,
   upstream_label: String,
   client: GatewayClient,
+  metrics: GatewayMetrics,
   header_timeout: Duration,
 }
 
@@ -139,7 +143,13 @@ impl HttpGateway {
       upstream_label: authority_text,
       header_timeout,
       client,
+      metrics: Default::default(),
     })
+  }
+
+  pub(crate) fn with_metrics(mut self, metrics: GatewayMetrics) -> Self {
+    self.metrics = metrics;
+    self
   }
 
   pub async fn serve_connection<S>(
@@ -228,22 +238,28 @@ impl HttpGateway {
     let (parts, body) = request.into_parts();
     let request = Request::from_parts(parts, incoming_body(body));
 
+    let start = tokio::time::Instant::now();
     match tokio::time::timeout(self.header_timeout, self.client.request(request)).await {
-      Ok(Ok(response)) if !supported_response_encoding(is_head, &response) => Ok(text_response(
-        StatusCode::BAD_GATEWAY,
-        "Unsupported upstream transfer encoding\n",
-      )),
+      Ok(Ok(response)) if !supported_response_encoding(is_head, &response) => {
+        self.metrics.record(start, Err(Failure::Http));
+        Ok(text_response(
+          StatusCode::BAD_GATEWAY,
+          "Unsupported upstream transfer encoding\n",
+        ))
+      }
       Ok(Ok(mut response)) => {
         if response.status() == StatusCode::SWITCHING_PROTOCOLS {
           if !is_websocket
             || !has_header_token(response.headers(), CONNECTION, "upgrade")
             || !is_websocket_response(response.headers())
           {
+            self.metrics.record(start, Err(Failure::Http));
             return Ok(text_response(
               StatusCode::BAD_GATEWAY,
               "Invalid upstream WebSocket upgrade\n",
             ));
           }
+          self.metrics.record(start, Ok(response.status()));
           let upstream_upgrade = hyper::upgrade::on(&mut response);
           let downstream_upgrade = downstream_upgrade.expect("WebSocket request has an upgrade");
           let channel_name = channel_name.to_string();
@@ -272,12 +288,14 @@ impl HttpGateway {
             .insert(UPGRADE, HeaderValue::from_static("websocket"));
           return Ok(Response::from_parts(parts, incoming_body(body)));
         }
+        self.metrics.record(start, Ok(response.status()));
         let (mut parts, body) = response.into_parts();
         strip_hop_by_hop_headers(&mut parts.headers);
         Ok(Response::from_parts(parts, incoming_body(body)))
       }
       Ok(Err(error)) => {
         let failure = Failure::classify(&error);
+        self.metrics.record(start, Err(failure));
         if let Failure::ConnectTimeout(timeout_secs) = failure {
           warn!(
             channel = %channel_name,
@@ -304,6 +322,7 @@ impl HttpGateway {
         ))
       }
       Err(_) => {
+        self.metrics.record(start, Err(Failure::ResponseTimeout));
         warn!(
           channel = %channel_name,
           upstream = %self.upstream_label,
@@ -804,6 +823,35 @@ mod tests {
     (log, tracing::subscriber::set_default(subscriber))
   }
 
+  #[tokio::test]
+  async fn cancelling_before_response_headers_leaves_observations_unchanged() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let gateway = test_gateway(
+      "127.0.0.1",
+      listener.local_addr().unwrap().port(),
+      Scheme::HTTP,
+    );
+    let metrics = gateway.metrics.clone();
+    let (mut client, task, connection) = connect_to(gateway).await;
+    let request = tokio::spawn(async move {
+      client
+        .send_request(Request::new(Full::new(Bytes::new())))
+        .await
+    });
+    let _socket = tokio::time::timeout(Duration::from_secs(5), async {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      assert_eq!(socket.read_u8().await.unwrap(), b'G');
+      socket
+    })
+    .await
+    .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(metrics.snapshot().requests, 0);
+    request.abort();
+    connection.abort();
+  }
+
   #[tokio::test(start_paused = true)]
   async fn each_gateway_applies_the_earlier_deadline_during_tls_setup() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -822,6 +870,7 @@ mod tests {
         .gateway("127.0.0.1", listener.local_addr().unwrap().port(), timeouts)
         .await
         .unwrap();
+      let metrics = gateway.metrics.clone();
       let (mut client, task, connection) = connect_to(gateway).await;
       let start = tokio::time::Instant::now();
       let response = client
@@ -834,6 +883,8 @@ mod tests {
       let limit = Duration::from_secs(connect.min(headers).into());
       let warning = std::fs::read_to_string(log.path()).unwrap();
       assert!(warning.contains(&format!("failure={category}")));
+      assert_eq!(metrics.snapshot().last_error.as_deref(), Some(category));
+      assert_eq!(metrics.snapshot().failures, 1);
       assert!(warning.contains(&format!("timeout_secs={}", limit.as_secs())));
       assert!(start.elapsed() >= limit && start.elapsed() < limit + Duration::from_secs(1));
       task.abort();

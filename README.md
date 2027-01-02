@@ -176,6 +176,8 @@ or [configuration semantics and limits](docs/configuration.md#forwarding-modes).
 
 ### Web status page
 
+For HTTP gateways, CLI and Web status show the last upstream result, request and failure counts, latency through response headers and the last error category. `status --json` exposes these in `channels[].activity.gateway`. These observations are passive and do not change SSH readiness.
+
 Each channel also tracks bytes sent to and received from SSH, plus the last eight health changes. These survive reconnects and reset on restart. `status --json` includes timestamps in `channels[].activity.events`.
 
 `status` and the dashboard show the shared session’s active relay count, SSH round-trip time, negotiated algorithms and last disconnect. Channels on the same session repeat these totals. A missing RTT means no recent sample. Authentication errors distinguish rejection from an additional authentication step and list the methods offered by the server.

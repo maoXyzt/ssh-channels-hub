@@ -11,7 +11,7 @@ use crate::config::{
   ReconnectionConfig,
 };
 use crate::error::{AppError, Result};
-use crate::http_gateway::{HttpGateway, SessionGateways};
+use crate::http_gateway::{GatewayMetrics, HttpGateway, SessionGateways};
 use crate::service::{ChannelActivity, ChannelEvent, ChannelHealth, ChannelStatus};
 use crate::ssh_config;
 use jump_stream::JumpStream;
@@ -821,7 +821,7 @@ impl SshManager {
           &gateways,
           config,
           has_ever_connected,
-          channel_traffic(channel_health),
+          channel_health,
         )
         .await
         {
@@ -975,6 +975,7 @@ struct ChannelRuntime {
   health: ChannelHealth,
   listener: Option<Endpoint>,
   traffic: Traffic,
+  gateway: GatewayMetrics,
   events: std::collections::VecDeque<ChannelEvent>,
 }
 
@@ -1082,11 +1083,20 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
     health,
     listener,
     traffic,
+    gateway,
     events,
   } = health.lock().unwrap_or_else(|e| e.into_inner()).clone();
   let (sent_bytes, received_bytes) = traffic.counts();
   ChannelStatus {
     activity: ChannelActivity {
+      gateway: matches!(
+        config.params,
+        ChannelTypeParams::ForwardedTcpIp {
+          mode: ChannelMode::HttpGateway,
+          ..
+        }
+      )
+      .then(|| gateway.snapshot()),
       sent_bytes,
       received_bytes,
       events: events.into(),
@@ -1123,7 +1133,7 @@ async fn register_reverse(
   gateways: &SessionGateways,
   config: &ChannelConfig,
   has_ever_connected: &AtomicBool,
-  traffic: Traffic,
+  cell: &ChannelCell,
 ) -> Result<RegisteredRoute> {
   let (remote, target) = match &config.params {
     ChannelTypeParams::Stream {
@@ -1150,7 +1160,14 @@ async fn register_reverse(
               config.gateway_timeouts,
             )
             .await
-            .map_err(AppError::SshChannel)?,
+            .map_err(AppError::SshChannel)?
+            .with_metrics(
+              cell
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .gateway
+                .clone(),
+            ),
         )),
         _ => {
           return Err(AppError::SshChannel(
@@ -1210,7 +1227,7 @@ async fn register_reverse(
     bind,
     bound,
     destination: ReverseDestination {
-      traffic,
+      traffic: channel_traffic(cell),
       channel_name: config.name.clone(),
       target,
     },

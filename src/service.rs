@@ -118,9 +118,20 @@ pub struct ChannelEvent {
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ChannelActivity {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub gateway: Option<crate::http_gateway::GatewayStats>,
   pub sent_bytes: u64,
   pub received_bytes: u64,
   pub events: Vec<ChannelEvent>,
+}
+
+impl ChannelActivity {
+  pub fn is_empty(&self) -> bool {
+    self.sent_bytes == 0
+      && self.received_bytes == 0
+      && self.events.is_empty()
+      && self.gateway.is_none()
+  }
 }
 
 impl std::fmt::Display for ChannelActivity {
@@ -130,6 +141,9 @@ impl std::fmt::Display for ChannelActivity {
       "Sent {} B · Received {} B",
       self.sent_bytes, self.received_bytes
     )?;
+    if let Some(gateway) = &self.gateway {
+      write!(f, " · {gateway}")?;
+    }
     for (i, event) in self.events.iter().enumerate() {
       let sep = if i == 0 { " · " } else { " → " };
       write!(f, "{sep}{}", event.health)?;
