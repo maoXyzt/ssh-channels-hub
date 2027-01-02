@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
 ### Upgrade notes
 
 Existing v0.10.0 TOML configurations work unchanged. Restart the daemon
@@ -49,6 +51,21 @@ failures. Later response body and WebSocket relay errors are excluded.
 A subsequent valid non-5xx response restores healthy
 status while retaining the last error. These observations survive SSH
 reconnects, reset on daemon restart and do not change SSH readiness.
+
+### Bug Fixes
+
+- Make archive checksums portable and reuse native PR runners (#48)
+
+### Features
+
+- Classify HTTP gateway upstream failures in structured logs (#50)
+- Configure per-channel HTTP gateway deadlines (#51)
+- Show per-channel gateway health and request statistics (#52)
+- Add doctor for local credentials and channel connectivity checks (#53)
+
+### Performance
+
+- Load gateway TLS roots once per SSH session off Tokio workers (#49)
 
 ## [0.10.0] - 2027-01-02
 
