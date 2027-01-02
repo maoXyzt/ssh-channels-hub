@@ -856,14 +856,17 @@ fn draw_status_frame(
     println!("{snapshot}");
   } else if frame.config_missing {
     ui::header("📋", "Service Status");
-    ui::fail(format!("Configuration file not found: {}", path.display()));
+    ui::fail(format!(
+      "Configuration file not found: {}",
+      ui::single_line(&path.display().to_string())
+    ));
     ui::hint(issue.to_string());
     ui::hint("Run `schub generate` to scaffold a config.toml from ~/.ssh/config.");
     if view.name.is_none() {
       return Ok(());
     }
   } else if let Some((err, _)) = &frame.config_error {
-    ui::fail(format!("Status unavailable: {err}"));
+    ui::fail(format!("Status unavailable: {}", ui::single_line(err)));
     ui::hint(issue.to_string());
   } else if let Ok(rows) = &rows {
     ui::print_status_view(
@@ -878,7 +881,7 @@ fn draw_status_frame(
     ui::hint(issue.to_string());
     ui::fail(format!(
       "{}: {reason}",
-      view.name.as_deref().unwrap_or("status")
+      ui::single_line(view.name.as_deref().unwrap_or("status"))
     ));
   }
   rows.map(|_| ()).map_err(anyhow::Error::msg)
@@ -1438,10 +1441,13 @@ async fn handle_test(
       report
         .channels
         .push(serde_json::json!({"name":conn.name,"ok":ok,"message":message}));
-    } else if ok {
-      ui::success(format!("{} — {message}", conn.name));
     } else {
-      ui::fail(format!("{} — {message}", conn.name));
+      let line = ui::single_line(&format!("{} — {message}", conn.name));
+      if ok {
+        ui::success(line)
+      } else {
+        ui::fail(line)
+      }
     }
   }
   if !json {

@@ -257,16 +257,19 @@ pub fn resolved_channel_line(
   port: u16,
   params: &ChannelTypeParams,
 ) {
-  let endpoint = format!("{}@{}:{}", username, host, port);
+  let name = single_line(name);
+  let endpoint = single_line(&format!("{}@{}:{}", username, host, port));
   let detail = match params {
     ChannelTypeParams::Stream {
       direction,
       local,
       remote,
     } => format!(
-      "{} {local} {} {remote}",
+      "{} {} {} {}",
       direction_short(*direction),
-      direction_arrow(*direction)
+      single_line(&local.to_string()),
+      direction_arrow(*direction),
+      single_line(&remote.to_string())
     ),
     ChannelTypeParams::DirectTcpIp {
       listen_host,
@@ -276,10 +279,10 @@ pub fn resolved_channel_line(
     } => format!(
       "{} {}:{} {} {}:{}",
       direction_short(Direction::LocalToRemote),
-      listen_host,
+      single_line(listen_host),
       local_port,
       direction_arrow(Direction::LocalToRemote),
-      dest_host,
+      single_line(dest_host),
       dest_port,
     ),
     ChannelTypeParams::ReverseProxy {
@@ -289,7 +292,7 @@ pub fn resolved_channel_line(
     } => format!(
       "{} {}:{} {} {}",
       direction_short(Direction::RemoteToLocal),
-      remote_bind_host,
+      single_line(remote_bind_host),
       remote_bind_port,
       direction_arrow(Direction::RemoteToLocal),
       mode.label()
@@ -303,10 +306,10 @@ pub fn resolved_channel_line(
     } => format!(
       "{} {}:{} {} {}:{}",
       direction_short(Direction::RemoteToLocal),
-      remote_bind_host,
+      single_line(remote_bind_host),
       remote_bind_port,
       direction_arrow(Direction::RemoteToLocal),
-      local_connect_host,
+      single_line(local_connect_host),
       local_connect_port,
     ),
   };
@@ -374,7 +377,11 @@ fn print_details(channels: &[&ChannelStatus]) {
   );
 
   // Pad the channel name column so badges line up.
-  let name_width = channels.iter().map(|c| c.name.len()).max().unwrap_or(0);
+  let name_width = channels
+    .iter()
+    .map(|c| single_line(&c.name).width())
+    .max()
+    .unwrap_or(0);
 
   for ch in channels {
     let badge = health_badge(&ch.health);
@@ -384,11 +391,11 @@ fn print_details(channels: &[&ChannelStatus]) {
     let endpoints = format!(
       "{} {} {} {}",
       direction_short(ch.direction),
-      ch.local.if_supports_color(Stdout, |t| t.style(bold())),
+      single_line(&ch.local).if_supports_color(Stdout, |t| t.style(bold())),
       arrow,
-      ch.remote.if_supports_color(Stdout, |t| t.style(bold())),
+      single_line(&ch.remote).if_supports_color(Stdout, |t| t.style(bold())),
     );
-    let name_padded = format!("{:width$}", ch.name, width = name_width);
+    let name_padded = column(&ch.name, name_width);
     println!(
       "  {} {}  {}  {}",
       "•".if_supports_color(Stdout, |t| t.style(blue_bold())),
@@ -396,13 +403,18 @@ fn print_details(channels: &[&ChannelStatus]) {
       endpoints,
       badge,
     );
-    println!("      ↳ SSH host {} · {}", ch.hostname, ch.mode.label());
+    println!(
+      "      ↳ SSH host {} · {}",
+      single_line(&ch.hostname),
+      ch.mode.label()
+    );
     if let Some(listener) = &ch.listener {
       let configured = match ch.direction {
         Direction::LocalToRemote => &ch.local,
         Direction::RemoteToLocal => &ch.remote,
       };
       if listener.to_string() != *configured {
+        let listener = single_line(&listener.to_string());
         if ch.direction == Direction::RemoteToLocal {
           println!("      ↳ Listener (requested host): {listener}");
         } else {
@@ -411,10 +423,10 @@ fn print_details(channels: &[&ChannelStatus]) {
       }
     }
     if !ch.activity.is_empty() {
-      println!("      ↳ {}", ch.activity);
+      println!("      ↳ {}", single_line(&ch.activity.to_string()));
     }
     if let Some(session) = &ch.session {
-      println!("      ↳ {session}");
+      println!("      ↳ {}", single_line(&session.to_string()));
     }
     // Surface the failure cause on a second dim line — searching scrollback
     // for the matching `error` log lines is friction users shouldn't pay.
@@ -427,7 +439,7 @@ fn print_details(channels: &[&ChannelStatus]) {
     };
     if let Some(msg) = detail {
       // Keep the authentication methods visible even for long jump aliases.
-      let display: String = msg.chars().filter(|c| !c.is_control()).collect();
+      let display = single_line(msg);
       println!(
         "      ↳ {}",
         display.if_supports_color(Stdout, |t| t.style(dim()))
@@ -455,8 +467,22 @@ pub fn print_service_status(
   );
 }
 
+/// Keep untrusted field data on one terminal line. Apply before styling, never to JSON.
+pub(crate) fn single_line(value: &str) -> String {
+  value
+    .chars()
+    .map(|c| {
+      if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+        '�'
+      } else {
+        c
+      }
+    })
+    .collect()
+}
+
 fn column(value: &str, width: usize) -> String {
-  let mut text: String = value.chars().filter(|c| !c.is_control()).collect();
+  let mut text = single_line(value);
   if text.width() > width {
     let mut used = 0;
     text = text
@@ -502,6 +528,8 @@ fn compact_rows(rows: &[&ChannelStatus]) {
       Direction::LocalToRemote => (bound.as_deref().unwrap_or(&ch.local), ch.remote.as_str()),
       Direction::RemoteToLocal => (ch.local.as_str(), bound.as_deref().unwrap_or(&ch.remote)),
     };
+    let local = single_line(local);
+    let remote = single_line(remote);
     let suffix = if ch.degraded() {
       " · upstream degraded"
     } else {
@@ -536,9 +564,9 @@ pub(crate) fn print_status_view(
       channels_ratio(status.connected_count(), status.total_count())
     ),
   );
-  kv_dim("Config", config_path.display());
+  kv_dim("Config", single_line(&config_path.display().to_string()));
   if let Some(pid) = pid {
-    kv_dim("PID", pid);
+    kv_dim("PID", single_line(pid));
   }
   if rows.is_empty() {
     info("No matching channels.");
@@ -552,6 +580,6 @@ pub(crate) fn print_status_view(
   }
   if let Some(note) = note {
     println!();
-    hint(note);
+    hint(single_line(note));
   }
 }

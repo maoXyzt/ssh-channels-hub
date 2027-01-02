@@ -255,7 +255,7 @@ schub completions powershell | Out-String | Invoke-Expression
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
 | Diagnostic help | See [error codes and fixes](docs/troubleshooting.md#diagnostic-codes). |
 | `init [--ssh-config FILE]` | Create a new file interactively. Use `-c FILE` to choose its path. |
-| `list [--json]`, `add`, `remove` | [Inspect and edit channels](docs/workflow.md#editing-channels) in an existing configuration. |
+| `list [--json]`, `add`, `remove` | [Inspect and edit channels](docs/workflow.md#editing-channels) in an existing configuration. Edits reject symlinks. On Unix you must own the file and its hard link count must be one. |
 | `doctor [--json] [--timeout 5]` | Check configuration, credentials locally, first-hop TCP, listeners and fixed local upstreams. [Probe scope](docs/workflow.md#doctor) |
 | `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |
 | `generate -o draft.toml` | Write commented templates from SSH aliases. Use `--force` to replace an existing regular file. |

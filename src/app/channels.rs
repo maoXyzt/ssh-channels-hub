@@ -1,5 +1,6 @@
 //! Offline channel inspection and single-file edits.
 use crate::config::{AppConfig, ChannelMode, ConnectionConfig, Direction, Endpoint};
+use crate::ui::single_line;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
   fs::{self, File},
@@ -25,11 +26,13 @@ pub(super) fn list(path: &Path, json: bool) -> Result<()> {
     for c in config.channels {
       println!(
         "{}\t{}\t{}\t{}\t{}\t{}",
-        c.name,
-        c.hostname,
+        single_line(&c.name),
+        single_line(&c.hostname),
         c.direction.as_arrow(),
-        c.local.map(|e| e.to_string()).unwrap_or_else(|| "-".into()),
-        c.remote,
+        c.local
+          .map(|e| single_line(&e.to_string()))
+          .unwrap_or_else(|| "-".into()),
+        single_line(&c.remote.to_string()),
         c.mode.label()
       );
     }

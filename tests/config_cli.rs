@@ -690,3 +690,53 @@ fn remove_preserves_example_guidance_and_unrelated_tables() {
   assert!(out.status.success(), "{out:?}");
   assert_eq!(fs::read_to_string(path).unwrap(), keep);
 }
+
+#[test]
+fn terminal_fields_stay_on_one_line_and_json_preserves_data() {
+  let dir = setup();
+  fs::write(
+    dir.path().join("config.toml"),
+    r#"[[channels]]
+name="db\tname"
+hostname="demo\u001b[2J"
+direction="local->remote"
+local="0"
+remote="db\nextra:3306"
+"#,
+  )
+  .unwrap();
+  for args in [
+    &["list"][..],
+    &["status"],
+    &["status", "--verbose"],
+    &["status", "db\tname"],
+  ] {
+    let output = run(&dir, args);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+      text.contains("db�name") && text.contains("db�extra:3306"),
+      "{text}"
+    );
+    assert!(
+      !text.contains("demo\x1b") && !text.contains("db\tname"),
+      "{text}"
+    );
+  }
+  let missing = run(&dir, &["status", "not\nhere"]);
+  assert!(!missing.status.success());
+  assert!(String::from_utf8_lossy(&missing.stdout).contains("not�here"));
+  for command in ["list", "status"] {
+    let output = run(&dir, &[command, "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = if command == "list" {
+      &data[0]
+    } else {
+      &data["channels"][0]
+    };
+    assert_eq!(row["name"], "db\tname");
+    assert_eq!(row["hostname"], "demo\x1b[2J");
+    assert_eq!(row["remote"], "db\nextra:3306");
+  }
+}
