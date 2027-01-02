@@ -314,14 +314,25 @@ impl ServiceManager {
       match check_ports(&binds_to_check).await {
         Ok(occupied) => {
           if !occupied.is_empty() {
-            let listing = occupied
+            let listing = self
+              .config
+              .channels
               .iter()
-              .map(|(h, p)| format!("{}:{}", h, p))
+              .filter_map(|channel| {
+                let bind = channel.local_listen_bind()?;
+                occupied.contains(&bind).then(|| {
+                  format!(
+                    "{} ({})",
+                    channel.name,
+                    crate::config::Endpoint::tcp(&bind.0, bind.1)
+                  )
+                })
+              })
               .collect::<Vec<_>>()
               .join(", ");
             let error_msg = format!(
-              "Address(es) already in use: {}. Please stop the application using these ports or change the configuration.",
-              listing
+              "Address(es) already in use: {listing}. {}",
+              crate::diagnostic::PORT_BUSY
             );
             error!(occupied = %listing, "Port check failed");
             let mut state = self.state.lock().await;

@@ -312,6 +312,7 @@ local="{}"
   assert!(result.status.success(), "{result:?}");
   let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
   assert_eq!(report["ok"], true);
+  assert!(report.get("advice").is_none());
   assert_eq!(report["channels"][1]["checks"][2]["status"], "skip");
   assert_eq!(report["channels"][1]["checks"][3]["status"], "pass");
   for listener in [&first, &target] {
@@ -341,6 +342,34 @@ local="{}"
   let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
   assert_eq!(report["channels"][0]["checks"][2]["status"], "fail");
   assert_eq!(report["channels"][1]["checks"][3]["status"], "fail");
+  assert_eq!(report["advice"]["code"], "CHANNEL_CHECKS");
+  assert_eq!(
+    report["channels"][0]["checks"][2]["advice"]["code"],
+    "PORT_IN_USE"
+  );
+  assert_eq!(
+    report["channels"][1]["checks"][3]["advice"]["code"],
+    "UPSTREAM_UNAVAILABLE"
+  );
+  let startup = run(&dir, &["start", "-c", "custom.toml"]);
+  assert!(!startup.status.success());
+  let details = format!("{startup:?}");
+  assert!(
+    details.contains("PORT_IN_USE")
+      && details.contains(&format!("local ({})", occupied.local_addr().unwrap())),
+    "{details}"
+  );
+  assert!(!details.contains("reverse ("));
+  fs::write(
+    dir.path().join("custom.toml"),
+    config.replace("never-print-this", ""),
+  )
+  .unwrap();
+  let empty = run(&dir, &args);
+  let empty: serde_json::Value = serde_json::from_slice(&empty.stdout).unwrap();
+  let advice = &empty["channels"][0]["checks"][0]["advice"];
+  assert_eq!(advice["code"], "AUTH_MATERIAL");
+  assert!(advice["hint"].as_str().unwrap().contains("password"));
   assert!(!format!("{failed:?}").contains("never-print-this"));
 }
 
@@ -368,7 +397,16 @@ passphrase="secret-marker"
     assert_eq!(report["ok"], false);
     assert!(!format!("{result:?}").contains("secret-marker"));
     if input.starts_with("ssh_config") {
-      assert_eq!(report["channels"][0]["checks"][0]["status"], "fail");
+      assert_eq!(
+        report["channels"][0]["checks"][0]["advice"]["code"],
+        "AUTH_MATERIAL"
+      );
+    } else {
+      assert_eq!(report["advice"]["code"], "CONFIG_INVALID");
+      let status = run(&dir, &["status", "--json"]);
+      assert!(!format!("{status:?}").contains("secret-marker"));
+      let snapshot: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+      assert_eq!(snapshot["advice"]["code"], "CONFIG_INVALID");
     }
   }
 }

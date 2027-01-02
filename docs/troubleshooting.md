@@ -4,6 +4,21 @@
 
 ## English
 
+### Diagnostic codes
+
+- `CONFIG_INVALID` Validate the selected file and SSH aliases.
+- `AUTH_MATERIAL` Check for an empty password or an unreadable key and verify the passphrase.
+- `SSH_UNREACHABLE` Check the first hop and firewall.
+- `PORT_IN_USE` Free the local port or use port zero.
+- `LISTENER_BIND` Check address and socket directory permissions.
+- `LISTENER_UNAVAILABLE` Compare the live listener with the file.
+- `UPSTREAM_UNAVAILABLE` Check the local destination and TLS trust.
+- `PROBE_TIMEOUT` Check latency before raising --timeout.
+- `SERVICE_STATUS` Check daemon metadata for this file.
+- `CHANNEL_CHECKS` Inspect each failed doctor check.
+- `TEST_FAILED` Check daemon state and run doctor.
+- `CHANNEL_SELECTION` Choose a unique channel name.
+
 ### Host key / `known_hosts`
 
 #### Missing host key
@@ -120,6 +135,21 @@ Detailed validation messages are listed in the
 [configuration error reference](./configuration.md#6-configuration-error-reference).
 
 ## 中文
+
+### 诊断码
+
+- `CONFIG_INVALID` 检查配置路径、TOML 和 SSH 别名。
+- `AUTH_MATERIAL` 检查密码是否为空，或核对本地密钥文件及口令。
+- `SSH_UNREACHABLE` 检查首跳地址、端口和防火墙。
+- `PORT_IN_USE` 释放本地端口或使用动态端口 0。
+- `LISTENER_BIND` 检查监听地址和套接字目录权限。
+- `LISTENER_UNAVAILABLE` 核对实际监听与配置。
+- `UPSTREAM_UNAVAILABLE` 检查本地上游和 TLS 信任。
+- `PROBE_TIMEOUT` 排查网络延迟，再考虑调大 --timeout。
+- `SERVICE_STATUS` 检查对应配置的守护进程通信信息。
+- `CHANNEL_CHECKS` 逐项检查 doctor 报告中的失败原因。
+- `TEST_FAILED` 检查服务状态并运行 doctor。
+- `CHANNEL_SELECTION` 指定唯一的通道名。
 
 ### 主机密钥 / `known_hosts`
 
