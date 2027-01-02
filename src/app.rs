@@ -1382,13 +1382,15 @@ fn matches_channel(conn: &config::ConnectionConfig, row: &service::ChannelStatus
     && conn.direction == row.direction
     && conn.mode == row.mode
     && endpoint_matches(&conn.remote, &row.remote)
-    && conn.via_ssh.as_deref() == row.relay.as_ref().map(|r| r.via_ssh.as_str())
-    && match &conn.local {
-      Some(local) => endpoint_matches(local, &row.local),
-      None => conn.relay_label().map_or_else(
-        || conn.mode.label() == row.local,
-        |label| label == row.local,
-      ),
+    && match (&conn.via_ssh, &conn.target, &row.relay) {
+      (Some(alias), Some(target), Some(relay)) => {
+        alias == &relay.via_ssh && target == &relay.target
+      }
+      (None, None, None) => match &conn.local {
+        Some(local) => endpoint_matches(local, &row.local),
+        None => conn.mode.label() == row.local,
+      },
+      _ => false,
     }
 }
 

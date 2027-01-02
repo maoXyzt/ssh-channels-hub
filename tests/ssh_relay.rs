@@ -16,6 +16,7 @@ use tokio::{
 type Open = (russh::Channel<server::Msg>, server::ChannelOpenHandle);
 struct Peer {
   user: &'static str,
+  closed: mpsc::Sender<russh::ChannelId>,
   listeners: mpsc::Sender<server::Handle>,
   opens: mpsc::Sender<Open>,
 }
@@ -37,6 +38,16 @@ impl server::Handler for Peer {
     *port = 15432;
     self.listeners.try_send(session.handle()).unwrap();
     Ok(true)
+  }
+  async fn channel_close(
+    &mut self,
+    id: russh::ChannelId,
+    _: &mut Session,
+  ) -> Result<(), Self::Error> {
+    if self.user == "exit" {
+      let _ = self.closed.try_send(id);
+    }
+    Ok(())
   }
   async fn channel_open_direct_tcpip(
     &mut self,
@@ -116,7 +127,9 @@ shared={L="auto:81"}
     .unwrap();
     let (listeners, mut ready) = mpsc::channel(2);
     let (opens, mut incoming) = mpsc::channel(4);
+    let (closed, mut events) = mpsc::channel(16);
     let serve = |user| Peer {
+      closed: closed.clone(),
       user,
       listeners: listeners.clone(),
       opens: opens.clone(),
@@ -173,6 +186,7 @@ shared={L="auto:81"}
       let mut b = open().await.unwrap().into_stream();
       let (c, reply) = incoming.recv().await.unwrap();
       reply.accept().await;
+      let active = c.id();
       let mut c = c.into_stream();
       b.write_all(b"request").await.unwrap();
       b.shutdown().await.unwrap();
@@ -191,6 +205,48 @@ shared={L="auto:81"}
           .unwrap();
         assert_eq!(b.read(&mut [0; 1]).await.unwrap(), 0);
       } else {
+        assert!(
+          db["activity"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["health"] == "Reconnecting"),
+          "{db}"
+        );
+        while events.try_recv().is_ok() {}
+        let _pending = open().await.unwrap();
+        let (delayed, late) = incoming.recv().await.unwrap();
+        handle
+          .disconnect(russh::Disconnect::ByApplication, "test".into(), "en".into())
+          .await
+          .unwrap();
+        let socket = entry.accept().await.unwrap().0;
+        assert!(cli(home, &["port", "shared"]).await.status.success());
+        late.accept().await;
+        let mut expected = vec![active, delayed.id()];
+        while !expected.is_empty() {
+          let closed = events.recv().await.unwrap();
+          expected.retain(|id| *id != closed);
+        }
+        let _again = server::run_stream(cfg.clone(), socket, serve("entry"))
+          .await
+          .unwrap();
+        let new_handle = ready.recv().await.unwrap();
+        assert!(
+          cli(home, &["wait", "--timeout", "8"])
+            .await
+            .status
+            .success()
+        );
+        let mut again = new_handle
+          .channel_open_forwarded_tcpip("127.0.0.1", 15432, "127.0.0.1", 4567)
+          .await
+          .unwrap()
+          .into_stream();
+        let (target, ok) = incoming.recv().await.unwrap();
+        ok.accept().await;
+        target.into_stream().write_all(b"x").await.unwrap();
+        assert_eq!(again.read_u8().await.unwrap(), b'x');
         assert!(cli(home, &["test"]).await.status.success());
         assert!(cli(home, &["stop"]).await.status.success());
         assert!(child.wait().await.unwrap().success());

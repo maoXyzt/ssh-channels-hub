@@ -686,6 +686,37 @@ mod tests {
   }
 
   #[test]
+  fn relays_share_compatible_exits_but_not_conflicting_reverse_ports() {
+    let relay = |name: &str, key: &str, port| {
+      let mut entry = channel(name, "entry", "/entry", 0);
+      let mut via = channel(name, "exit", key, 0);
+      via.params = ChannelTypeParams::RelayExit;
+      entry.params = ChannelTypeParams::Relay {
+        via: Box::new(via),
+        remote: crate::config::Endpoint::tcp("127.0.0.1", port),
+        target: crate::config::Endpoint::tcp("db.internal", 5432),
+      };
+      entry
+    };
+    let groups = group_channels(vec![
+      relay("a", "/a", 1024),
+      relay("b", "/a", 1024),
+      relay("c", "/b", 1025),
+    ])
+    .unwrap();
+    // Two entry sessions plus one exit per credential set.
+    assert_eq!(groups.len(), 4);
+    let managers: Vec<_> = groups
+      .into_iter()
+      .map(|g| SshManager::new(g, Default::default()))
+      .collect();
+    for m in &managers {
+      m.link_exits(&managers).unwrap();
+    }
+    assert_eq!(managers.iter().flat_map(SshManager::snapshots).count(), 3);
+  }
+
+  #[test]
   fn duplicate_remote_sockets_cannot_replace_each_other() {
     let mut route = channel("first", "server", "/key-a", 8080);
     route.params = ChannelTypeParams::Stream {
