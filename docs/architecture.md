@@ -101,7 +101,7 @@ mode. A reverse forward in `http-gateway` mode instead passes the SSH stream to
 WebSocket bytes bidirectionally after a successful upgrade.
 The first gateway in each SSH session loads native TLS roots on a blocking thread.
 Gateways share the resulting HTTPS connector or load error until reconnect.
-Each route keeps its own connection pool.
+Each route keeps its own connection pool and applies its connection and response header deadlines independently.
 
 ### 5. Concurrency and state
 
@@ -255,7 +255,7 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 反向转发会把 SSH stream 交给 `http_gateway.rs`，由其向固定 HTTPS 上游代理
 HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 每个 SSH 会话的首条网关通道在阻塞线程上加载系统 TLS 根证书。同一会话内的
-网关复用 HTTPS 连接器或加载错误，重连后重新加载。每条通道保留独立的连接池。
+网关复用 HTTPS 连接器或加载错误，重连后重新加载。每条通道保留独立的连接池，分别应用各自的连接和响应头超时。
 
 ### 5. 并发与状态
 

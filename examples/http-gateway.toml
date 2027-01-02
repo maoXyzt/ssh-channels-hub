@@ -14,3 +14,4 @@ direction = "remote->local"
 local     = "https://api.internal.example"
 remote    = "127.0.0.1:5443"
 mode      = "http-gateway"
+# gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }

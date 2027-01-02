@@ -25,6 +25,8 @@ pub(super) enum Failure {
   Tls,
   #[error("http")]
   Http,
+  #[error("connect_timeout")]
+  ConnectTimeout(u64),
   #[error("response_timeout")]
   ResponseTimeout,
 }
@@ -33,6 +35,12 @@ impl Failure {
   pub(super) fn classify(error: &Error) -> Self {
     if !error.is_connect() {
       return Self::Http;
+    }
+    if let Some(failure) = error
+      .source()
+      .and_then(|source| source.downcast_ref::<Failure>())
+    {
+      return *failure;
     }
     // hyper-rustls forwards HTTP connector errors unchanged. Other errors
     // while opening an HTTPS connection come from name validation or TLS.
@@ -76,6 +84,32 @@ pub(super) fn transport() -> HttpConnector<Resolver> {
   let mut http = HttpConnector::new_with_resolver(Resolver(GaiResolver::new()));
   http.enforce_http(false);
   http
+}
+
+#[derive(Clone)]
+pub(super) struct TimedConnector {
+  pub(super) inner: super::Connector,
+  pub(super) timeout: Option<std::time::Duration>,
+}
+
+impl Service<Uri> for TimedConnector {
+  type Response = <super::Connector as Service<Uri>>::Response;
+  type Error = super::BoxError;
+  type Future = <super::Connector as Service<Uri>>::Future;
+  fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+    self.inner.poll_ready(cx)
+  }
+  fn call(&mut self, uri: Uri) -> Self::Future {
+    let connect = self.inner.call(uri);
+    let Some(timeout) = self.timeout else {
+      return connect;
+    };
+    Box::pin(async move {
+      tokio::time::timeout(timeout, connect)
+        .await
+        .map_err(|_| Failure::ConnectTimeout(timeout.as_secs()))?
+    })
+  }
 }
 
 #[cfg(test)]

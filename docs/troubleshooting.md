@@ -91,7 +91,8 @@ Check name resolution for `dns`, the listener and firewall for `tcp`, and
 the certificate chain, hostname and handshake for `tls`. For `http`, check
 the request stream and upstream HTTP/1.1 exchange. A local `504` with
 `response_timeout` means the request did not receive response headers within
-300 seconds, including connection setup and upload time. A status returned
+the header deadline (default 300 seconds), including connection setup and upload time.
+For `connect_timeout`, check DNS, TCP and TLS against `gateway_timeouts.connect_secs`. A status returned
 by the upstream itself passes through without this warning.
 
 For a WebSocket endpoint, check the gateway handshake from the SSH server
@@ -199,7 +200,8 @@ curl --noproxy '*' --connect-to 'api.internal.example:443:127.0.0.1:18443' \
 根据告警中的 `failure` 字段在 daemon 所在机器上排查。
 `dns` 检查域名解析，`tcp` 检查监听端口和防火墙，`tls` 检查证书链、主机名和握手，
 `http` 检查请求流和上游 HTTP/1.1 交互。本地返回 `504` 且日志出现
-`response_timeout` 表示在 300 秒内没有收到响应头，计时包括建连和上传。
+`response_timeout` 表示在指定时间内没有收到响应头（默认 300 秒），计时包括建连和上传。
+遇到 `connect_timeout` 时检查 DNS、TCP、TLS 耗时和 `gateway_timeouts.connect_secs`。
 上游直接返回的状态码会原样转发，不触发这条告警。
 
 WebSocket endpoint 应从 SSH 服务器使用下面的命令检查；将 `/events` 替换为实际路径，

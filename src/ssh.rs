@@ -1144,7 +1144,11 @@ async fn register_reverse(
         }
         ChannelMode::HttpGateway => ReverseTarget::HttpGateway(Box::new(
           gateways
-            .gateway(local_connect_host, *local_connect_port)
+            .gateway(
+              local_connect_host,
+              *local_connect_port,
+              config.gateway_timeouts,
+            )
             .await
             .map_err(AppError::SshChannel)?,
         )),

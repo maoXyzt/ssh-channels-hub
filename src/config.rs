@@ -309,6 +309,13 @@ impl ChannelMode {
   }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayTimeouts {
+  pub connect_secs: Option<std::num::NonZeroU32>,
+  pub response_header_secs: Option<std::num::NonZeroU32>,
+}
+
 /// Channel definition referencing an SSH config Host alias.
 ///
 /// `local` / `remote` always name the address on that side; `direction` picks
@@ -326,6 +333,7 @@ pub struct ConnectionConfig {
   pub remote: Endpoint,
   #[serde(default)]
   pub mode: ChannelMode,
+  pub gateway_timeouts: Option<GatewayTimeouts>,
 }
 
 /// SSH channel configuration (runtime — built by combining config.toml + ~/.ssh/config)
@@ -343,6 +351,7 @@ pub struct ChannelConfig {
   pub username: String,
   pub auth: AuthConfig,
   pub params: ChannelTypeParams,
+  pub gateway_timeouts: GatewayTimeouts,
   /// Ordered ProxyJump chain. Empty when the target is dialed directly.
   /// Each hop is reached by opening a `direct-tcpip` channel on the previous
   /// hop's SSH session (first hop is dialed via plain TCP).
@@ -538,6 +547,12 @@ impl Default for ReconnectionConfig {
 impl ConnectionConfig {
   /// Check channel semantics without reading SSH configuration or probing ports.
   pub(crate) fn validate(&self) -> Result<()> {
+    if self.gateway_timeouts.is_some() && self.mode != ChannelMode::HttpGateway {
+      return Err(AppError::Config(format!(
+        "Channel '{}': gateway_timeouts requires http-gateway mode",
+        self.name
+      )));
+    }
     let local_socket = self.local.as_ref().and_then(Endpoint::unix_path);
     if local_socket.is_some() && !cfg!(unix) {
       return Err(AppError::Config(format!(
@@ -898,6 +913,7 @@ impl AppConfig {
       };
 
       channels.push(ChannelConfig {
+        gateway_timeouts: conn.gateway_timeouts.unwrap_or_default(),
         name: conn.name.clone(),
         hostname: conn.hostname.clone(),
         host,
@@ -1337,6 +1353,7 @@ strict = true
 
   fn connection(name: &str, direction: Direction, host: &str, port: u16) -> ConnectionConfig {
     ConnectionConfig {
+      gateway_timeouts: None,
       name: name.into(),
       hostname: "server".into(),
       direction,
@@ -1351,6 +1368,24 @@ strict = true
         scheme: None,
       },
       mode: ChannelMode::Tcp,
+    }
+  }
+
+  #[test]
+  fn gateway_timeouts_are_positive_and_gateway_only() {
+    let mut route = connection("gw", Direction::RemoteToLocal, "localhost", 443);
+    route.gateway_timeouts =
+      Some(toml::from_str("connect_secs=5\nresponse_header_secs=45").unwrap());
+    assert!(route.validate().is_err());
+    route.mode = ChannelMode::HttpGateway;
+    route.validate().unwrap();
+    for invalid in [
+      "connect_secs=0",
+      "response_header_secs=-1",
+      "connect_secs=4294967296",
+      "typo=1",
+    ] {
+      assert!(toml::from_str::<GatewayTimeouts>(invalid).is_err());
     }
   }
 
@@ -1972,6 +2007,7 @@ strict = true
 
   fn make_channel(name: &str, proxy_jumps: Vec<JumpHopConfig>) -> ChannelConfig {
     ChannelConfig {
+      gateway_timeouts: Default::default(),
       name: name.to_string(),
       hostname: "target".to_string(),
       host: "target.example.com".to_string(),
