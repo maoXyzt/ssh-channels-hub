@@ -823,6 +823,35 @@ mod tests {
     (log, tracing::subscriber::set_default(subscriber))
   }
 
+  #[tokio::test]
+  async fn cancelling_before_response_headers_leaves_observations_unchanged() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let gateway = test_gateway(
+      "127.0.0.1",
+      listener.local_addr().unwrap().port(),
+      Scheme::HTTP,
+    );
+    let metrics = gateway.metrics.clone();
+    let (mut client, task, connection) = connect_to(gateway).await;
+    let request = tokio::spawn(async move {
+      client
+        .send_request(Request::new(Full::new(Bytes::new())))
+        .await
+    });
+    let _socket = tokio::time::timeout(Duration::from_secs(5), async {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      assert_eq!(socket.read_u8().await.unwrap(), b'G');
+      socket
+    })
+    .await
+    .unwrap();
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(metrics.snapshot().requests, 0);
+    request.abort();
+    connection.abort();
+  }
+
   #[tokio::test(start_paused = true)]
   async fn each_gateway_applies_the_earlier_deadline_during_tls_setup() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

@@ -293,7 +293,7 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
         )
       })
       .unwrap_or_default();
-    let activity = if channel.activity.events.is_empty() && channel.activity.gateway.is_none() {
+    let activity = if channel.activity.is_empty() {
       String::new()
     } else {
       format!(

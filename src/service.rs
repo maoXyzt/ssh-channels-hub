@@ -125,6 +125,15 @@ pub struct ChannelActivity {
   pub events: Vec<ChannelEvent>,
 }
 
+impl ChannelActivity {
+  pub fn is_empty(&self) -> bool {
+    self.sent_bytes == 0
+      && self.received_bytes == 0
+      && self.events.is_empty()
+      && self.gateway.is_none()
+  }
+}
+
 impl std::fmt::Display for ChannelActivity {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     write!(
