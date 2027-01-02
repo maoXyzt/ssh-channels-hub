@@ -2,6 +2,54 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Existing v0.10.0 TOML configurations work unchanged. Restart the daemon
+with the new binary to collect gateway statistics.
+
+Rust callers using struct literals should add `gateway_timeouts: None` to
+`ConnectionConfig`, `gateway_timeouts: Default::default()` to `ChannelConfig`
+and `gateway: None` to `ChannelActivity`. Exhaustive matches on `cli::Commands`
+must handle `Doctor { json, timeout }`.
+
+### Diagnose a configuration
+
+```sh
+ssh-channels-hub doctor -c config.toml --json --timeout 5
+```
+
+Run this before startup or against a running daemon. The timeout applies
+to each network probe. The command checks credentials locally and opens
+TCP connections to the first SSH hop without attempting login. It also
+checks listeners and fixed local destinations. For HTTPS gateways it
+verifies TLS without sending an HTTP request. Review skipped checks in
+`channels[].checks` even when the command exits successfully.
+
+### Tune and monitor an HTTP gateway
+
+To limit new connections to 10 seconds and the total wait for response
+headers to 60 seconds, add this line to an existing `http-gateway` channel.
+
+```toml
+gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }
+```
+
+If the daemon is running, restart it with the same configuration path to
+apply the change. For example, run `ssh-channels-hub -c config.toml restart`.
+
+The total includes DNS, TCP, TLS and request upload. The first deadline
+to expire returns 504. By default the total is 300 seconds with no separate
+connection deadline. Neither limit applies to response bodies or upgraded
+WebSocket traffic.
+
+Use `ssh-channels-hub status --json` to inspect `channels[].activity.gateway`.
+The counters cover upstream attempts through response headers. Transport
+errors, timeouts, protocol failures and upstream 5xx responses count as
+failures. Later response body and WebSocket relay errors are excluded.
+A subsequent valid non-5xx response restores healthy
+status while retaining the last error. These observations survive SSH
+reconnects, reset on daemon restart and do not change SSH readiness.
+
 ## [0.10.0] - 2027-01-02
 
 ### Upgrade notes
