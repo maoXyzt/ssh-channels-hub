@@ -5,6 +5,8 @@
 # OpenSSH equivalent (run one command per tunnel):
 #   ssh -NT -R 127.0.0.1:18080:127.0.0.1:3000 my-server
 #
+# To add this channel to a separate existing configuration, run
+#   schub -c project.toml add dev-site --host my-server -R 18080:127.0.0.1:3000
 # Start locally: ssh-channels-hub start -c examples/remote-forward.toml
 # Server: curl --noproxy '*' http://127.0.0.1:18080
 

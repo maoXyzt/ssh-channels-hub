@@ -31,6 +31,8 @@
 uvx ssh-channels-hub --help
 ```
 
+短命令 `schub` 从 v0.12.0 开始提供。发版前请从源码构建体验新命令。发布后免安装运行可用 `uvx --from ssh-channels-hub schub --help`。`uvx schub` 会查找另一个包名。
+
 也可以在已激活的 Python 虚拟环境中用 `pip` 安装：
 
 ```bash
@@ -38,8 +40,7 @@ pip install ssh-channels-hub
 ssh-channels-hub --help
 ```
 
-Wheel 会安装同一个 `ssh-channels-hub` 二进制，覆盖 Linux x86_64、
-macOS ARM64 和 Windows x86_64；运行时不会经过 Python。
+v0.12.0 的 Wheel 在 Linux x86_64、macOS ARM64 和 Windows x86_64 上安装 `ssh-channels-hub` 和 `schub` 两个原生命令。
 
 如果已经有 Rust/Cargo 工具链，也可以使用以下方式安装：
 
@@ -56,6 +57,8 @@ cd ssh-channels-hub
 cargo build --release --locked           # 二进制位于 target/release/ssh-channels-hub（Windows 为 .exe）
 ```
 
+源码构建后，将 `target/release` 的绝对路径加入 PATH，在接下来使用的终端运行 `schub --version` 确认。
+
 **2. 确保 `~/.ssh/config` 里有目标 host**
 
 ```
@@ -67,7 +70,11 @@ Host my-db
 
 首次连接前，运行 `ssh my-db`，通过可信渠道核对主机指纹后再接受密钥。Hub 会拒绝未知或发生变化的主机密钥。
 
-**3. 在当前目录写 `config.toml`**
+**3. 创建第一条通道**
+
+在新目录执行 `schub init -c config.toml`。选择 `my-db`，命名为 `db`，选择本地转发（1），监听端和目标端都输入 `3306`。后续两次询问都选否。用 `schub list` 核对方向和端口。
+
+也可以手动创建等效的 `config.toml`。
 
 ```toml
 [[channels]]
@@ -84,6 +91,7 @@ remote    = "3306"              # 服务器连接其本网络里的 127.0.0.1:33
 
 ```bash
 ssh-channels-hub validate config.toml
+ssh-channels-hub doctor -c config.toml
 ssh-channels-hub start -c config.toml
 ```
 

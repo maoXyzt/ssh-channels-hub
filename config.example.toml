@@ -4,6 +4,9 @@
 # Copy this file as config.toml in a fresh directory. In that directory,
 # replace example-server and example-server2 with your own Host aliases
 # and remove the channels you do not need.
+# Alternatively, skip the copy and run schub init -c config.toml in a fresh directory.
+# Inspect the saved channels offline with schub -c config.toml list.
+# Run schub -c config.toml doctor to check credentials and probe endpoints.
 # Validate before starting: ssh-channels-hub validate config.toml
 # Add --strict to fail on warnings. Give each channel a unique, nonblank name.
 # Keep credentials private. Never commit a populated copy.

@@ -9,6 +9,9 @@
 ```text
 src/
 |- bin/           schub and ssh-channels-hub entry points
+|- app/init.rs    Interactive creation and validation
+|- app/channels.rs Offline listing and atomic edits
+|- diagnostic.rs  Shared error codes and hints
 |- app/daemon.rs  Readiness pipe, instance lock and shutdown wait
 |- app.rs         CLI dispatch, IPC, runtime orchestration
 |- lib.rs         public module exports
@@ -46,7 +49,7 @@ Exports the modules used by integration tests and downstream Rust code.
 #### `cli.rs`
 
 Defines global options and the `start`, `stop`, `restart`, `status`, `validate`,
-`generate`, `hosts`, `wait`, `port`, `doctor`, `completions` and `test` subcommands with `clap`.
+`init`, `list`, `add`, `remove`, `generate`, `hosts`, `wait`, `port`, `doctor`, `completions` and `test` subcommands with `clap`.
 
 #### `app/doctor.rs`
 
@@ -176,6 +179,9 @@ main
 ```text
 src/
 |- bin/           schub 和 ssh-channels-hub 命令入口
+|- app/init.rs    交互创建与验证
+|- app/channels.rs 离线查看与原子编辑
+|- diagnostic.rs  共享错误码与提示
 |- app/daemon.rs  就绪通知、实例锁和关闭等待
 |- app.rs         CLI 分发、IPC 和运行时编排
 |- lib.rs         公共模块导出
@@ -212,7 +218,7 @@ src/
 #### `cli.rs`
 
 使用 `clap` 定义全局选项以及 `start`、`stop`、`restart`、`status`、`validate`、
-`generate`、`hosts`、`wait`、`port`、`doctor`、`completions` 和 `test` 子命令。
+`init`、`list`、`add`、`remove`、`generate`、`hosts`、`wait`、`port`、`doctor`、`completions` 和 `test` 子命令。
 
 #### `app/doctor.rs`
 

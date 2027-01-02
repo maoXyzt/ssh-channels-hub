@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Existing v0.11.0 configurations and the full command name continue to work.
+The new short command is `schub`. The earlier name `sch` appeared only during
+development. The package name remains `ssh-channels-hub`.
+For one-off use run `uvx --from ssh-channels-hub schub --help`.
+
+Human-readable `status` is compact by default. Use `status --verbose` for
+session details and `status --json` for automation. Failed checks can include
+an `advice` object. Match its `code` instead of parsing the hint text.
+
+Rust callers matching `cli::Commands` should handle `Completions`, `Init`,
+`List`, `Add` and `Remove`, and the new `view: StatusView` field of `Status`.
+
 ## [0.11.0] - 2027-01-02
 
 ### Upgrade notes
