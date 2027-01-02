@@ -756,6 +756,9 @@ fn short_forms_normalize_to_explicit_channels() {
 fn invalid_or_conflicting_shortcuts_are_rejected() {
   for fields in [
     "L=0",
+    "direction='local->remote'\nlocal=1234\nremote='127.0.0.1:0'",
+    "direction='remote->local'\nlocal='0'\nremote=1234",
+    "direction='local->remote'\nlocal=1234\nremote=0",
     "L=-1",
     "L=65536",
     "L=1.5",

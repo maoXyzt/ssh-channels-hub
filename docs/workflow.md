@@ -6,7 +6,7 @@
 
 ### Short forms
 
-In v0.13.0, use `host` as an alias for `hostname`. Bare port integers bind or connect on 127.0.0.1. Use `"auto"` on the listening side for port zero. Ordinary TCP still requires an explicit direction unless you specify `L` or `R`.
+In v0.13.0, use `host` as an alias for `hostname`. Bare port integers bind or connect on 127.0.0.1. Use `"auto"` on the listening side for port zero. TCP destination ports must be nonzero, including quoted ports. Ordinary TCP still requires an explicit direction unless you specify `L` or `R`.
 
 ```toml
 [[channels]]
@@ -238,7 +238,7 @@ Ctrl+C or IPC stop
 
 ### 配置简写
 
-从 v0.13.0 起可用 `host` 代替 `hostname`。整数端口对应 127.0.0.1，监听侧可用 `"auto"` 动态分配端口。普通 TCP 未使用 `L` 或 `R` 时仍需指定方向。
+从 v0.13.0 起可用 `host` 代替 `hostname`。整数端口对应 127.0.0.1，监听侧可用 `"auto"` 动态分配端口。TCP 目标端口不能为 0，带引号的端口同样适用。普通 TCP 未使用 `L` 或 `R` 时仍需指定方向。
 
 ```toml
 [[channels]]

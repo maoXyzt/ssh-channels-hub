@@ -90,17 +90,19 @@ impl Input {
     }
   }
   fn endpoint(self, listener: bool) -> Result<Endpoint> {
-    match self {
-      Self::Port(p) => {
-        require(listener || p != 0, "Destination port must be nonzero")?;
-        Ok(Endpoint::tcp("127.0.0.1", p))
-      }
+    let endpoint = match self {
+      Self::Port(p) => Endpoint::tcp("127.0.0.1", p),
       Self::Text(s) if s == "auto" => {
         require(listener, "auto requires a listener")?;
-        Ok(Endpoint::tcp("127.0.0.1", 0))
+        Endpoint::tcp("127.0.0.1", 0)
       }
-      Self::Text(s) => Endpoint::parse(&s),
-    }
+      Self::Text(s) => Endpoint::parse(&s)?,
+    };
+    require(
+      listener || endpoint.unix_path().is_some() || endpoint.port != 0,
+      "Destination port must be nonzero",
+    )?;
+    Ok(endpoint)
   }
 }
 

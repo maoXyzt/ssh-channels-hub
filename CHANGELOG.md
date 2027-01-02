@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+Use port zero only on the listening side. Quoted TCP destinations with port
+zero now fail validation. Set the actual destination port before upgrading.
+Unix socket destinations are unaffected.
+
 ## [0.12.0] - 2027-01-02
 
 ### Upgrade notes
