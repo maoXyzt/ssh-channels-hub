@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-02
+
 ### Upgrade notes
 
 Use port zero only on the listening side. Quoted TCP destinations with port
@@ -17,6 +19,16 @@ With only `[[channels]]`, use `schub validate --strict` to catch duplicate names
 Rust callers constructing `ConnectionConfig` must set `enabled: true` to retain
 existing behavior. Exhaustive matches on `cli::Commands` should handle `Config`,
 `Enable`, `Disable` and the new `all` field on `List`.
+
+### Bug Fixes
+
+- Avoid IPC listener collisions and enforce unique names with empty hosts (#65)
+
+### Features
+
+- Normalize port, forwarding and proxy shortcuts in channel configs (#62)
+- Group channels by SSH host and expand configurations offline (#63)
+- Enable and disable configured channels without deleting them (#64)
 
 ## [0.12.0] - 2027-01-02
 
