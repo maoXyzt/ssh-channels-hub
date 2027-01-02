@@ -77,7 +77,9 @@ From v0.13.0, try `db = { L = "auto:5432" }` under `[hosts.my-server]`. Group ke
 | `name` | string | yes | Unique channel name |
 | `hostname` / `host` | string | yes | `Host <alias>` from SSH config |
 | `direction` | string | explicit TCP only | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
-| `local` | integer or string | conditional | Local address, required only for `tcp` and `http-gateway` |
+| `via_ssh` | string | no | SSH alias that opens a reverse TCP destination |
+| `target` | integer or string | explicit relay | TCP destination as seen by that SSH host |
+| `local` | integer or string | conditional | Local address for regular fixed forwards and HTTP gateways |
 | `remote` | integer or string | without shortcuts | Endpoint on the SSH-server side |
 | `mode` | string | no | `"tcp"` (default), `"http-gateway"`, `"socks5"`, `"http"`, `"mixed"` |
 
@@ -88,6 +90,19 @@ means the SSH-server side. `direction` determines which endpoint listens:
   destination specified by `remote`.
 - `remote->local`: the server listens on `remote`. This machine connects to the
   configured `local` address or the destination requested by the proxy client.
+- With `via_ssh`, the second SSH server opens `target` instead. The example below expands `R = "18080:8080", via_ssh = "other-server"`. A bare target port means loopback on the second server. Use `target = "app.internal:8080"` for DNS resolution there. SSH encrypts both hops to the hub. Protect the final TCP hop separately when needed. Each SSH alias can have its own authentication and ProxyJump settings.
+
+```toml
+[[channels]]
+name = "web"
+hostname = "my-server"
+direction = "remote->local"
+remote = 18080
+via_ssh = "other-server"
+target = 8080
+```
+
+Use only reverse TCP with `via_ssh`. Omit `local`. Proxy modes, HTTP gateways, Unix sockets and `L` are unsupported. When using `R`, omit `target`, `remote` and `direction`.
 
 When migrating an existing SOCKS5 channel, replace `local = "socks5"` with `mode = "socks5"`. If the channel already has `mode = "tcp"`, edit that line and remove `local`. Keep `remote` unchanged.
 
@@ -665,7 +680,9 @@ v0.13.0 可用 `[hosts.my-server]` 下的 `db = { L = "auto:5432" }`。使用分
 | `name` | string | ✅ | channel 唯一标识 |
 | `hostname` / `host` | string | ✅ | SSH config 中的 `Host <alias>` 别名 |
 | `direction` | string | 完整 TCP 写法必填 | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
-| `local` | integer or string | 按模式 | 本机地址，仅 `tcp` 和 `http-gateway` 必填 |
+| `via_ssh` | string | 可选 | 为反向 TCP 转发连接目标的 SSH 别名 |
+| `target` | integer or string | 中转完整写法必填 | 从该 SSH 主机访问的 TCP 目标 |
+| `local` | integer or string | 按模式 | 普通固定转发和 HTTP 网关使用的本机地址 |
 | `remote` | integer or string | 未用简写时必填 | 远端这一侧的地址 |
 | `mode` | string | 可选 | `"tcp"`（默认）、`"http-gateway"`、`"socks5"`、`"http"`、`"mixed"` |
 
@@ -673,6 +690,19 @@ v0.13.0 可用 `[hosts.my-server]` 下的 `db = { L = "auto:5432" }`。使用分
 
 - `direction = "local->remote"`:本机监听 `local`，新连接通过隧道在服务器端连接到 `remote` 指定的 TCP 或 Unix Socket 目标。流量方向 `本机 local → 服务器 → 远端 remote`。
 - `direction = "remote->local"`:服务器监听 `remote`，本机连接固定的 `local` 地址或代理客户端指定的目标。
+- 使用 `via_ssh` 时，由第二台 SSH 服务器连接 `target`。下面是 `R = "18080:8080", via_ssh = "other-server"` 的完整写法。单个目标端口表示第二台服务器的回环地址。填写 `target = "app.internal:8080"` 时由该服务器解析域名。两条 SSH 链路均加密，最后一段 TCP 按需单独保护。两个别名各自使用自己的认证和 ProxyJump 配置。
+
+```toml
+[[channels]]
+name = "web"
+hostname = "my-server"
+direction = "remote->local"
+remote = 18080
+via_ssh = "other-server"
+target = 8080
+```
+
+`via_ssh` 仅支持反向 TCP，省略 `local`。不支持动态代理、HTTP 网关、Unix Socket 和 `L`。使用 `R` 时不要再写 `target`、`remote` 或 `direction`。
 
 迁移已有 SOCKS5 通道时，将 `local = "socks5"` 替换为 `mode = "socks5"`。如果已有 `mode = "tcp"`，直接修改该行并删除 `local`，保留原来的 `remote`。
 

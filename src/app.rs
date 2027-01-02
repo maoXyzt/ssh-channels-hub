@@ -133,9 +133,10 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       host,
       local,
       reverse,
+      via_ssh,
     } => {
       tokio::task::spawn_blocking(move || {
-        let (channel, spec) = channels::forward(name, host, local, reverse)?;
+        let (channel, spec) = channels::forward(name, host, local, reverse, via_ssh)?;
         channels::edit(
           &config_path,
           &channel.name,
@@ -426,6 +427,8 @@ struct ServiceStatusWire {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ChannelStatusWire {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  relay: Option<service::RelayStatus>,
   #[serde(default)]
   activity: service::ChannelActivity,
   #[serde(default)]
@@ -469,6 +472,7 @@ fn channel_status_to_wire(c: &service::ChannelStatus) -> ChannelStatusWire {
     _ => (0, String::new()),
   };
   ChannelStatusWire {
+    relay: c.relay.clone(),
     activity: c.activity.clone(),
     session: c.session.clone(),
     listener: c.listener.clone(),
@@ -505,6 +509,7 @@ fn wire_to_channel_status(w: ChannelStatusWire) -> AnyhowResult<service::Channel
     other => return Err(anyhow::anyhow!("Unknown health in IPC: {}", other)),
   };
   Ok(service::ChannelStatus {
+    relay: w.relay,
     activity: w.activity,
     session: w.session,
     listener: w.listener,
@@ -815,14 +820,21 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
       let channels: Vec<service::ChannelStatus> = config
         .active_channels()
         .map(|c| service::ChannelStatus {
+          relay: c
+            .via_ssh
+            .as_ref()
+            .zip(c.target.as_ref())
+            .map(|(alias, target)| service::RelayStatus {
+              via_ssh: alias.clone(),
+              target: target.clone(),
+            }),
           name: c.name.clone(),
           hostname: c.hostname.clone(),
           direction: c.direction,
           mode: c.mode,
           local: c
-            .local
-            .as_ref()
-            .map(ToString::to_string)
+            .relay_label()
+            .or_else(|| c.local.as_ref().map(ToString::to_string))
             .unwrap_or_else(|| c.mode.label().into()),
           remote: c.remote.to_string(),
           activity: Default::default(),
@@ -1143,7 +1155,14 @@ fn handle_validate(
   if json {
     report.channels = channels
       .iter()
-      .map(|c| serde_json::json!({"name":c.name,"hostname":c.hostname}))
+      .map(|c| {
+        let mut row = serde_json::json!({"name":c.name,"hostname":c.hostname});
+        if let config::ChannelTypeParams::Relay { via, target, .. } = &c.params {
+          row["via_ssh"] = serde_json::json!(via.hostname);
+          row["target"] = serde_json::json!(target);
+        }
+        row
+      })
       .collect();
   }
   let count = report.warnings.len();
@@ -1363,9 +1382,13 @@ fn matches_channel(conn: &config::ConnectionConfig, row: &service::ChannelStatus
     && conn.direction == row.direction
     && conn.mode == row.mode
     && endpoint_matches(&conn.remote, &row.remote)
+    && conn.via_ssh.as_deref() == row.relay.as_ref().map(|r| r.via_ssh.as_str())
     && match &conn.local {
       Some(local) => endpoint_matches(local, &row.local),
-      None => conn.mode.label() == row.local,
+      None => conn.relay_label().map_or_else(
+        || conn.mode.label() == row.local,
+        |label| label == row.local,
+      ),
     }
 }
 
@@ -1556,6 +1579,7 @@ mod tests {
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
     ChannelStatus {
+      relay: None,
       activity: Default::default(),
       listener: None,
       session: None,

@@ -116,6 +116,8 @@ pub(super) struct RawChannel {
   direction: Option<Direction>,
   mode: Option<ChannelMode>,
   local: Option<Input>,
+  target: Option<Input>,
+  via_ssh: Option<String>,
   remote: Option<Input>,
   gateway_timeouts: Option<GatewayTimeouts>,
   #[serde(rename = "L")]
@@ -136,6 +138,8 @@ impl RawChannel {
       direction,
       mode,
       local,
+      target,
+      via_ssh,
       remote,
       gateway_timeouts,
       forward,
@@ -155,7 +159,12 @@ impl RawChannel {
       count == 0 || (direction.is_none() && local.is_none() && remote.is_none()),
       "Shorthand conflicts with direction, local or remote",
     )?;
-    let (direction, mode, local, remote) = if forward.is_some() || reverse.is_some() {
+    let relay_short = reverse.is_some() && via_ssh.is_some();
+    require(
+      count == 0 || target.is_none(),
+      "target conflicts with shorthand",
+    )?;
+    let (direction, mode, mut local, remote) = if forward.is_some() || reverse.is_some() {
       let (dir, spec) = match forward {
         Some(v) => (Direction::LocalToRemote, v),
         None => (
@@ -204,7 +213,14 @@ impl RawChannel {
           .endpoint(!local_listens)?,
       )
     };
+    let target = if relay_short {
+      local.take()
+    } else {
+      target.map(|v| v.endpoint(false)).transpose()?
+    };
     let channel = ConnectionConfig {
+      target,
+      via_ssh,
       enabled: enabled.unwrap_or(true),
       name,
       hostname,
@@ -214,6 +230,9 @@ impl RawChannel {
       remote,
       gateway_timeouts,
     };
+    if channel.via_ssh.is_some() || channel.target.is_some() {
+      channel.validate()?;
+    }
     Ok(channel)
   }
 }

@@ -224,6 +224,7 @@ struct ClientHandler {
 enum ReverseTarget {
   Proxy(ChannelMode),
   Fixed(Endpoint),
+  Relay(ChannelCell, Endpoint),
   HttpGateway(Box<HttpGateway>),
 }
 
@@ -242,15 +243,42 @@ impl ReverseDestination {
           .await
           .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
       }
-      ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Expected a fixed destination",
-      )),
+      ReverseTarget::Relay(..) | ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => {
+        Err(std::io::Error::new(
+          std::io::ErrorKind::Unsupported,
+          "Expected a fixed destination",
+        ))
+      }
     }
   }
 
   async fn relay(self, channel: russh::Channel<russh::client::Msg>) {
     match self.target.clone() {
+      ReverseTarget::Relay(exit, target) => {
+        let stream = channel.into_stream();
+        let live = exit.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
+        let Some(live) = live else { return };
+        let Some(session) = live.session.upgrade() else {
+          return;
+        };
+        let Ok(_slot) = live.slots.try_acquire_owned() else {
+          return;
+        };
+        let route = DirectRoute {
+          name: self.channel_name.clone(),
+          dest: target,
+          traffic: self.traffic,
+        };
+        tokio::select! {
+          _ = live.cancel.cancelled() => {},
+          result = relay_direct(&session,stream,&route,&live.metrics) => {
+            if let Err(error) = result {
+              warn!(channel=%self.channel_name,%error,"Relay exit session failed");
+              live.reconnect.cancel();
+            }
+          }
+        }
+      }
       ReverseTarget::Fixed(_) => match self.connect().await {
         Ok(mut stream) => {
           let mut channel_stream = self.traffic.track(channel.into_stream());
@@ -303,6 +331,7 @@ impl ReverseDestination {
   fn local_addr(&self) -> String {
     match &self.target {
       ReverseTarget::Fixed(endpoint) => endpoint.to_string(),
+      ReverseTarget::Relay(_, endpoint) => format!("{endpoint} via SSH"),
       ReverseTarget::Proxy(mode) => mode.label().into(),
       ReverseTarget::HttpGateway(_) => "HTTP gateway".to_string(),
     }
@@ -491,6 +520,17 @@ impl ClientHandler {
           .await;
         return;
       };
+      if let ReverseTarget::Relay(exit, _) = &destination.target {
+        let available = exit
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .health
+          .is_connected();
+        if !available {
+          reply.reject(ChannelOpenFailure::ConnectFailed).await;
+          return;
+        }
+      }
       reply.accept().await;
       let _active = metrics.active_relay();
       tokio::select! {
@@ -533,7 +573,29 @@ impl SshManager {
   }
 
   pub fn channel_count(&self) -> usize {
-    self.configs.len()
+    self
+      .configs
+      .iter()
+      .filter(|c| !matches!(c.params, ChannelTypeParams::RelayExit))
+      .count()
+  }
+
+  // Wire each logical relay to the matching manager before any workers start.
+  pub(crate) fn link_exits(&self, managers: &[Self]) -> Result<()> {
+    for (config, cell) in self.configs.iter().zip(&self.health) {
+      if let ChannelTypeParams::Relay { via, .. } = &config.params {
+        let exit = managers
+          .iter()
+          .flat_map(|m| m.configs.iter().zip(&m.health))
+          .find(|(c, _)| {
+            matches!(c.params, ChannelTypeParams::RelayExit)
+              && crate::service::same_ssh_route(via, c)
+          })
+          .ok_or_else(|| AppError::Config("Missing relay exit manager".into()))?;
+        cell.lock().unwrap_or_else(|e| e.into_inner()).via = Some(exit.1.clone());
+      }
+    }
+    Ok(())
   }
 
   /// Snapshots for the `status` command: topology and live health per channel.
@@ -543,6 +605,7 @@ impl SshManager {
       .configs
       .iter()
       .zip(&self.health)
+      .filter(|(config, _)| !matches!(config.params, ChannelTypeParams::RelayExit))
       .map(move |(config, health)| {
         let mut status = channel_status(config, health);
         if status.health.is_connected() {
@@ -788,7 +851,7 @@ impl SshManager {
       slots: slots.clone(),
       reverse_tasks: JoinSet::new(),
       metrics: metrics.clone(),
-      session_cancel,
+      session_cancel: session_cancel.clone(),
       channels: channel_names(configs),
       host: route.host.clone(),
       port: route.port,
@@ -812,6 +875,7 @@ impl SshManager {
       if matches!(
         &config.params,
         ChannelTypeParams::ForwardedTcpIp { .. }
+          | ChannelTypeParams::Relay { .. }
           | ChannelTypeParams::ReverseProxy { .. }
           | ChannelTypeParams::Stream {
             direction: Direction::RemoteToLocal,
@@ -847,8 +911,22 @@ impl SshManager {
     route_tx.send_replace(routes);
     drop(route_tx);
     let session = Arc::new(session);
+    let reconnect = CancellationToken::new();
+    let mut serves_exit = false;
     let mut channel_tasks = JoinSet::new();
     for (index, (config, channel_health)) in configs.iter().zip(&health).enumerate() {
+      if matches!(config.params, ChannelTypeParams::RelayExit) {
+        serves_exit = true;
+        let mut state = channel_health.lock().unwrap_or_else(|e| e.into_inner());
+        state.live = Some(LiveExit {
+          session: Arc::downgrade(&session),
+          slots: slots.clone(),
+          metrics: metrics.clone(),
+          cancel: session_cancel.clone(),
+          reconnect: reconnect.clone(),
+        });
+        state.transition(ChannelHealth::Connected, None);
+      }
       if let Some((listen, dest)) = direct_endpoints(&config.params) {
         match sockets
           .bind(&listen)
@@ -899,7 +977,7 @@ impl SshManager {
       }
     }
 
-    if active_reverse_forwards == 0 && channel_tasks.is_empty() {
+    if !serves_exit && active_reverse_forwards == 0 && channel_tasks.is_empty() {
       return Err(AppError::SshChannel(
         "No channels could be started on the shared SSH session".into(),
       ));
@@ -909,6 +987,11 @@ impl SshManager {
     tokio::pin!(probe);
     loop {
       tokio::select! {
+        _ = reconnect.cancelled() => {
+          let error = AppError::SshConnection("Relay exit channel open failed".into());
+          metrics.disconnected(&error);
+          return established_session_outcome(error);
+        }
         _ = &mut probe => unreachable!("probe runs for the session lifetime"),
         _ = cancel.cancelled() => {
           channel_tasks.shutdown().await;
@@ -960,7 +1043,7 @@ impl SshManager {
             }
             None => {}
           }
-          if active_reverse_forwards == 0 && channel_tasks.is_empty() {
+          if !serves_exit && active_reverse_forwards == 0 && channel_tasks.is_empty() {
             return Err(AppError::SshChannel(
               "No channels remain active on the shared SSH session".into(),
             ));
@@ -971,9 +1054,21 @@ impl SshManager {
   }
 }
 
+// Weak ownership prevents reverse routes from keeping either SSH session alive.
+#[derive(Clone)]
+struct LiveExit {
+  session: std::sync::Weak<client::Handle<ClientHandler>>,
+  slots: Arc<Semaphore>,
+  metrics: Metrics,
+  cancel: CancellationToken,
+  reconnect: CancellationToken,
+}
+
 /// A snapshot must never combine a new health state with a previous bind.
 #[derive(Default, Clone)]
 struct ChannelRuntime {
+  via: Option<ChannelCell>,
+  live: Option<LiveExit>,
   health: ChannelHealth,
   listener: Option<Endpoint>,
   traffic: Traffic,
@@ -995,6 +1090,9 @@ impl ChannelRuntime {
           .as_secs(),
         health: health.label().into(),
       });
+    }
+    if !health.is_connected() {
+      self.live = None;
     }
     self.health = health;
     self.listener = listener;
@@ -1045,6 +1143,16 @@ fn set_failed_unless_already(cell: &ChannelCell, error: &str) {
 
 fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus {
   let (direction, local, remote) = match &config.params {
+    ChannelTypeParams::Relay {
+      remote,
+      target,
+      via,
+    } => (
+      Direction::RemoteToLocal,
+      format!("{target} via {}", via.hostname),
+      remote.to_string(),
+    ),
+    ChannelTypeParams::RelayExit => unreachable!("no public status for exit sessions"),
     ChannelTypeParams::Stream {
       direction,
       local,
@@ -1082,14 +1190,32 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
     ),
   };
   let ChannelRuntime {
-    health,
-    listener,
+    mut health,
+    mut listener,
+    via,
+    live: _,
     traffic,
     gateway,
     events,
   } = health.lock().unwrap_or_else(|e| e.into_inner()).clone();
+  if health.is_connected()
+    && let Some(exit) = via
+  {
+    let exit = exit.lock().unwrap_or_else(|e| e.into_inner());
+    if !exit.health.is_connected() {
+      health = exit.health.clone();
+      listener = None;
+    }
+  }
   let (sent_bytes, received_bytes) = traffic.counts();
   ChannelStatus {
+    relay: match &config.params {
+      ChannelTypeParams::Relay { via, target, .. } => Some(crate::service::RelayStatus {
+        via_ssh: via.hostname.clone(),
+        target: target.clone(),
+      }),
+      _ => None,
+    },
     activity: ChannelActivity {
       gateway: matches!(
         config.params,
@@ -1109,7 +1235,10 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
     hostname: config.hostname.clone(),
     direction,
     mode: match &config.params {
-      ChannelTypeParams::Stream { .. } | ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
+      ChannelTypeParams::Relay { .. }
+      | ChannelTypeParams::RelayExit
+      | ChannelTypeParams::Stream { .. }
+      | ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
       ChannelTypeParams::ReverseProxy { mode, .. }
       | ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
     },
@@ -1138,6 +1267,15 @@ async fn register_reverse(
   cell: &ChannelCell,
 ) -> Result<RegisteredRoute> {
   let (remote, target) = match &config.params {
+    ChannelTypeParams::Relay { remote, target, .. } => {
+      let exit = cell
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .via
+        .clone()
+        .ok_or_else(|| AppError::Config("Missing relay exit".into()))?;
+      (remote.clone(), ReverseTarget::Relay(exit, target.clone()))
+    }
     ChannelTypeParams::Stream {
       direction: Direction::RemoteToLocal,
       local,
@@ -1826,7 +1964,7 @@ async fn run_direct_listener(
 
 async fn relay_direct(
   session: &client::Handle<ClientHandler>,
-  mut stream: local::LocalStream,
+  mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
   route: &DirectRoute,
   metrics: &Metrics,
 ) -> Result<()> {

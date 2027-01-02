@@ -109,6 +109,7 @@ ssh-channels-hub start -c config.toml
 | 转发 Unix Socket | [正向和反向示例](examples/unix-sockets.toml) · [本机监听与双端套接字](examples/unix-local.toml) |
 | 让远端通过本机网络访问多个目标 | [内置 SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [复用已有 HTTP 代理](examples/forward-existing-proxy.toml) |
 | 让远端访问固定的 HTTPS 服务 | [客户端处理 TLS](examples/https-passthrough.toml) · [本机网关处理 TLS](examples/http-gateway.toml) |
+| 在 A 上运行服务，让 B 经 SSH 访问 C | [SSH 中转](examples/ssh-relay.toml) · `R = "18080:8080", via_ssh = "other-server"` |
 | 经跳板机连接或与其他设备共享 | [ProxyJump](examples/proxy-jump.toml) · [局域网共享](examples/lan-sharing.toml) |
 | 长期管理隧道 | [多通道](examples/multiple-channels.toml) · [重连策略](examples/reconnection.toml) |
 

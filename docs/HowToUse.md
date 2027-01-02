@@ -429,6 +429,17 @@ use_exponential_backoff = true
 
 ---
 
+#### 4.1 Give B access to C through A
+
+A runs the hub and opens SSH connections to B (`my-server`) and C (`other-server`). Save this in a separate file on A.
+
+```toml
+[hosts.my-server]
+web = { R = "18080:8080", via_ssh = "other-server" }
+```
+
+On B connect to `127.0.0.1:18080`. C opens `127.0.0.1:8080`. To reach a different host from C, use `R = "18080:app.internal:8080"`. A needs no intermediate listening port. Follow the [three-machine test](../examples/README.md#ssh-relay-through-two-servers).
+
 ### 5. Monitoring tunnel health
 
 `status` reports each channel's health, not only whether the manager is running:
@@ -887,6 +898,17 @@ use_exponential_backoff = true
 - `status` 可查看每条 channel 的实时健康度(下一节)
 
 ---
+
+#### 4.1 由 A 中转，让 B 访问 C
+
+在 A 上运行服务，分别登录 B（`my-server`）和 C（`other-server`）。在 A 上将以下配置保存为独立文件。
+
+```toml
+[hosts.my-server]
+web = { R = "18080:8080", via_ssh = "other-server" }
+```
+
+在 B 上访问 `127.0.0.1:18080`，C 会连接自己的 `127.0.0.1:8080`。要让 C 连接另一台主机，可改用 `R = "18080:app.internal:8080"`。A 无需开放中间监听端口。详见[三机验证步骤](../examples/README-zh.md#ssh-中转)。
 
 ### 5. 实时监控隧道健康
 

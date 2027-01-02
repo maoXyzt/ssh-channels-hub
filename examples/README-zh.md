@@ -4,7 +4,7 @@
 
 **本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令，有等效 OpenSSH 命令时也会列出。
 
-短命令 `schub` 从 v0.12.0 起可用。分组与启停命令需 v0.13.0，发布前请从源码构建。用 `schub -c 文件名 list` 检查任意示例，无需 SSH 登录。
+短命令 `schub` 从 v0.12.0 起可用。分组与启停命令需 v0.13.0。用 `schub -c 文件名 list` 检查任意示例，无需 SSH 登录。
 
 ## 1. 快速选择
 
@@ -19,6 +19,7 @@
 | 远端应用直接使用 HTTPS/WSS | [https-passthrough.toml](https-passthrough.toml) | 远端 |
 | 远端应用用 HTTP/WS 访问 HTTPS/WSS 服务 | [http-gateway.toml](http-gateway.toml) | 远端 |
 | 经跳板机访问内网网站 | [proxy-jump.toml](proxy-jump.toml) | 本机 |
+| 由 A 中转，让 B 访问 C | [ssh-relay.toml](ssh-relay.toml) | B |
 | 与可信设备共享隧道 | [lan-sharing.toml](lan-sharing.toml) | 局域网设备 |
 | 在两台服务器上管理三条隧道 | [multiple-channels.toml](multiple-channels.toml) | 本机和远端 |
 | 调整断线后的重试间隔 | [reconnection.toml](reconnection.toml) | 本机 |
@@ -203,6 +204,20 @@ curl --noproxy '*' --connect-to api.internal.example:443:127.0.0.1:18443 https:/
 `http-gateway.toml` 显式启用 `mode = "http-gateway"`。本机验证上游证书并处理 Host 和 SNI。远端应用到回环端口这一段是明文，必须使用可信服务器和 `GatewayPorts no` 或 `clientspecified`。在远端执行 `curl --noproxy '*' http://127.0.0.1:5443/health`。
 
 ## 6. 跳板机与局域网
+
+### SSH 中转
+
+在 A 上运行支持 `via_ssh` 的版本（v0.13.0 尚未支持）。A 需要能登录两个 SSH 别名，请先核实两端主机密钥。B（`my-server`）要允许远程转发并保留回环绑定，C（`other-server`）要允许直接 TCP 转发。B 上的其他用户也可能访问该端口，请检查 B 的 `GatewayPorts` 策略和目标服务的认证设置。
+
+在 C 上选择只含公开测试文件的目录，运行 `python3 -m http.server 8080 --bind 127.0.0.1`。在 A 的仓库根目录运行以下命令。
+
+```sh
+schub -c examples/ssh-relay.toml validate
+schub -c examples/ssh-relay.toml start -D
+schub -c examples/ssh-relay.toml wait --channel web --timeout 30
+```
+
+在 B 上运行 `curl --noproxy '*' http://127.0.0.1:18080/`，预期看到 C 的目录列表。最后在 A 上执行 `schub -c examples/ssh-relay.toml stop`，再停止 C 上的测试站点。
 
 ### ProxyJump
 

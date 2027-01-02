@@ -260,6 +260,12 @@ pub fn resolved_channel_line(
   let name = single_line(name);
   let endpoint = single_line(&format!("{}@{}:{}", username, host, port));
   let detail = match params {
+    ChannelTypeParams::Relay {
+      remote,
+      target,
+      via,
+    } => single_line(&format!("{remote} → {target} via {}", via.hostname)),
+    ChannelTypeParams::RelayExit => return,
     ChannelTypeParams::Stream {
       direction,
       local,

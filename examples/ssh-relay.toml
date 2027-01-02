@@ -1,0 +1,19 @@
+# Run schub on A. Define my-server (B) and other-server (C) in A's SSH config.
+# B must allow remote forwarding and keep the requested loopback bind.
+# C must allow direct TCP forwarding to its own 127.0.0.1:8080.
+# On C, start a test site in a directory containing only public test files:
+#   python3 -m http.server 8080 --bind 127.0.0.1
+# On A:
+#   schub -c examples/ssh-relay.toml validate
+#   schub -c examples/ssh-relay.toml start -D
+#   schub -c examples/ssh-relay.toml wait --channel web --timeout 30
+# On B:
+#   curl --noproxy '*' http://127.0.0.1:18080/
+# On A:
+#   schub -c examples/ssh-relay.toml stop
+
+[hosts.my-server]
+web = { R = "18080:8080", via_ssh = "other-server" }
+
+# To reach a host on C's network instead, replace the web line with:
+# web = { R = "18080:app.internal:8080", via_ssh = "other-server" }

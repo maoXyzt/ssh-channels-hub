@@ -50,6 +50,12 @@
 # --- Channel definitions ---
 
 # Alternative grouped syntax for v0.13.0
+# SSH relay: clients on example-server reach 127.0.0.1:8080 on other-server.
+# A opens SSH sessions to both hosts and needs no intermediate TCP listener.
+# [hosts.example-server.relay-web]
+# R = "18080:8080"
+# via_ssh = "other-server"
+#
 # [hosts.example-server]
 # postgres-dev = { L = "auto:5432" }
 # preview = { R = "18080:3000", enabled = false }

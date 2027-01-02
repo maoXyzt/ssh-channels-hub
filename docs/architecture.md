@@ -95,6 +95,8 @@ Load config.toml
 | `local->remote` | Accept TCP or Unix connections | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | Dial the fixed target or handle a proxy request | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
+A `via_ssh` relay links a registered `forwarded-tcpip` listener to a `direct-tcpip` channel on the exit session. The manager groups exit dependencies by the same SSH route rules as ordinary channels. Each relay has one status row. The entry owns the listener and session diagnostics. Readiness also depends on exit health. Losing the exit cancels its streams while the entry listener stays registered.
+
 The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately. Its loopback port excludes fixed local TCP listener ports, even for disabled channels, so diagnostic clients can keep checking for stale port files. Custom filenames scope both runtime files and IPC commands. A sibling rejects mismatched commands if a stale port is reused. This check does not authenticate local users.
 
 Reverse dispatch keys are TCP ports or exact socket paths. The session publishes the routing table after all registrations finish. If the server assigns the same port more than once, every route using that port fails closed. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
@@ -256,6 +258,8 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 |---|---|---|---|
 | `local->remote` | 接受 TCP 或 Unix 连接 | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | 连接固定目标或处理代理请求 | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
+
+`via_ssh` 中转把入口端的 `forwarded-tcpip` 连接桥接到出口会话的 `direct-tcpip` 通道。出口依赖沿用普通通道的 SSH 路由分组规则。每条中转仅占一行状态，监听和会话诊断来自入口，就绪判断还会检查出口健康状态。出口断线时终止关联数据流，保留入口监听。
 
 通道快照在同一个锁内更新健康状态和监听地址，断开时清除实际监听地址。IPC 另行保留配置的端点。选择回环端口时会避开所有已配置的固定本地 TCP 监听端口，包括禁用通道的端口，以保留诊断客户端对过期端口文件的检查。自定义文件名同时区分运行文件和 IPC 命令，避免端口被复用时误操作同目录的其他实例。此检查不提供本地身份认证。
 

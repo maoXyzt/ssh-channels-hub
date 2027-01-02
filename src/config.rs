@@ -334,6 +334,9 @@ pub struct ConnectionConfig {
   pub hostname: String,
   pub direction: Direction,
   pub local: Option<Endpoint>,
+  /// SSH alias that opens the target connection for a reverse TCP relay.
+  pub via_ssh: Option<String>,
+  pub target: Option<Endpoint>,
   pub remote: Endpoint,
   #[serde(default)]
   pub mode: ChannelMode,
@@ -378,6 +381,13 @@ pub struct JumpHopConfig {
 /// Parameters for each underlying SSH channel type. Names mirror RFC 4254.
 #[derive(Debug, Clone)]
 pub enum ChannelTypeParams {
+  Relay {
+    remote: Endpoint,
+    target: Endpoint,
+    via: Box<ChannelConfig>,
+  },
+  /// Session dependency with no listener or standalone status row.
+  RelayExit,
   /// Fixed forward with a Unix socket on at least one side.
   Stream {
     direction: Direction,
@@ -549,9 +559,48 @@ impl Default for ReconnectionConfig {
   }
 }
 
+impl ChannelConfig {
+  pub(crate) fn routes(&self) -> impl Iterator<Item = &Self> {
+    std::iter::once(self).chain(match &self.params {
+      ChannelTypeParams::Relay { via, .. } => Some(via.as_ref()),
+      _ => None,
+    })
+  }
+}
+
 impl ConnectionConfig {
+  pub(crate) fn relay_label(&self) -> Option<String> {
+    Some(format!(
+      "{} via {}",
+      self.target.as_ref()?,
+      self.via_ssh.as_ref()?
+    ))
+  }
+
   /// Check channel semantics without reading SSH configuration or probing ports.
   pub(crate) fn validate(&self) -> Result<()> {
+    if self.via_ssh.is_some() || self.target.is_some() {
+      if self.direction != Direction::RemoteToLocal
+        || self.mode != ChannelMode::Tcp
+        || self.local.is_some()
+        || self.remote.scheme.is_some()
+        || self.gateway_timeouts.is_some()
+        || self
+          .target
+          .as_ref()
+          .is_none_or(|t| t.scheme.is_some() || t.port == 0)
+        || self
+          .via_ssh
+          .as_deref()
+          .is_none_or(|v| v.is_empty() || v.chars().any(|c| c.is_control() || c.is_whitespace()))
+      {
+        return Err(AppError::Config(format!(
+          "Channel '{}': via_ssh requires a reverse TCP target and SSH alias, without local",
+          self.name
+        )));
+      }
+      return Ok(());
+    }
     if self.gateway_timeouts.is_some() && self.mode != ChannelMode::HttpGateway {
       return Err(AppError::Config(format!(
         "Channel '{}': gateway_timeouts requires http-gateway mode",
@@ -686,7 +735,7 @@ impl AppConfig {
         !config
           .channels
           .iter()
-          .any(|channel| &channel.hostname == *alias)
+          .any(|channel| &channel.hostname == *alias || channel.via_ssh.as_ref() == Some(*alias))
       })
       .collect::<Vec<_>>();
     unused.sort();
@@ -842,65 +891,69 @@ impl AppConfig {
     let mut channels = Vec::new();
     for conn in self.active_channels() {
       conn.validate()?;
-      let entry = by_alias
-        .get(conn.hostname.as_str())
-        .copied()
-        .ok_or_else(|| {
+      let resolve = |alias: &str, params| -> Result<ChannelConfig> {
+        let entry = by_alias.get(alias).copied().ok_or_else(|| {
           AppError::Config(format!(
             "Channel '{}' references host alias '{}', but no `Host {}` block exists in {}",
             conn.name,
-            conn.hostname,
-            conn.hostname,
+            alias,
+            alias,
             ssh_config_path.display()
           ))
         })?;
 
-      let host = entry.hostname.clone().ok_or_else(|| {
-        AppError::Config(format!(
-          "SSH config Host '{}' is missing `HostName`",
-          conn.hostname
-        ))
-      })?;
+        let host = entry.hostname.clone().ok_or_else(|| {
+          AppError::Config(format!("SSH config Host '{}' is missing `HostName`", alias))
+        })?;
 
-      let username = entry.user.clone().ok_or_else(|| {
-        AppError::Config(format!(
-          "SSH config Host '{}' is missing `User`",
-          conn.hostname
-        ))
-      })?;
+        let username = entry.user.clone().ok_or_else(|| {
+          AppError::Config(format!("SSH config Host '{}' is missing `User`", alias))
+        })?;
 
-      let port = entry.port.unwrap_or(22);
+        let port = entry.port.unwrap_or(22);
 
-      let override_ = self.auth.get(&conn.hostname);
-      let auth = resolve_auth(&conn.hostname, entry, override_)?;
+        let override_ = self.auth.get(alias);
+        let auth = resolve_auth(alias, entry, override_)?;
 
-      // Honor ProxyCommand `ssh <alias> -W %h:%p` as a stand-in for ProxyJump
-      // on SSH configs that predate OpenSSH 7.3. Only when ProxyJump is empty
-      // — explicit ProxyJump always wins. Any other ProxyCommand shape errors.
-      let entry_for_jump_resolution: ssh_config::SshConfigEntry;
-      let entry_to_resolve: &ssh_config::SshConfigEntry = if !entry.proxy_jump.is_empty() {
-        entry
-      } else if let Some(cmd) = entry.proxy_command.as_deref() {
-        let alias = parse_proxy_command_to_alias(cmd).ok_or_else(|| {
-          AppError::Config(format!(
-            "Channel host '{}' has `ProxyCommand {}`, which this tool does not understand. \
+        // Honor ProxyCommand `ssh <alias> -W %h:%p` as a stand-in for ProxyJump
+        // on SSH configs that predate OpenSSH 7.3. Only when ProxyJump is empty
+        // — explicit ProxyJump always wins. Any other ProxyCommand shape errors.
+        let entry_for_jump_resolution: ssh_config::SshConfigEntry;
+        let entry_to_resolve: &ssh_config::SshConfigEntry = if !entry.proxy_jump.is_empty() {
+          entry
+        } else if let Some(cmd) = entry.proxy_command.as_deref() {
+          let alias = parse_proxy_command_to_alias(cmd).ok_or_else(|| {
+            AppError::Config(format!(
+              "Channel host '{}' has `ProxyCommand {}`, which this tool does not understand. \
              Only one ProxyCommand shape is supported: `ssh <alias> -W %h:%p` (treated as \
              ProxyJump <alias>). Upgrade OpenSSH and switch to `ProxyJump <alias>`, or \
              rewrite the directive into that exact form.",
-            conn.hostname, cmd
-          ))
-        })?;
-        entry_for_jump_resolution = ssh_config::SshConfigEntry {
-          proxy_jump: vec![alias],
-          ..entry.clone()
+              alias, cmd
+            ))
+          })?;
+          entry_for_jump_resolution = ssh_config::SshConfigEntry {
+            proxy_jump: vec![alias],
+            ..entry.clone()
+          };
+          &entry_for_jump_resolution
+        } else {
+          entry
         };
-        &entry_for_jump_resolution
-      } else {
-        entry
-      };
 
-      let proxy_jumps =
-        resolve_jump_chain(&conn.hostname, entry_to_resolve, &by_alias, &default_keys)?;
+        let proxy_jumps = resolve_jump_chain(alias, entry_to_resolve, &by_alias, &default_keys)?;
+
+        Ok(ChannelConfig {
+          gateway_timeouts: conn.gateway_timeouts.unwrap_or_default(),
+          name: conn.name.clone(),
+          hostname: alias.to_owned(),
+          host,
+          port,
+          username,
+          auth,
+          params,
+          proxy_jumps,
+        })
+      };
 
       let params = match (conn.direction, &conn.local) {
         (direction, Some(local))
@@ -910,6 +963,13 @@ impl AppConfig {
             direction,
             local: local.clone(),
             remote: conn.remote.clone(),
+          }
+        }
+        (_, None) if let (Some(alias), Some(target)) = (&conn.via_ssh, &conn.target) => {
+          ChannelTypeParams::Relay {
+            remote: conn.remote.clone(),
+            target: target.clone(),
+            via: Box::new(resolve(alias, ChannelTypeParams::RelayExit)?),
           }
         }
         (_, None) => ChannelTypeParams::ReverseProxy {
@@ -932,19 +992,8 @@ impl AppConfig {
         },
       };
 
-      channels.push(ChannelConfig {
-        gateway_timeouts: conn.gateway_timeouts.unwrap_or_default(),
-        name: conn.name.clone(),
-        hostname: conn.hostname.clone(),
-        host,
-        port,
-        username,
-        auth,
-        params,
-        proxy_jumps,
-      });
+      channels.push(resolve(&conn.hostname, params)?);
     }
-
     Ok(channels)
   }
 
@@ -1196,7 +1245,10 @@ pub fn check_jump_preflight(
     .or_else(ssh_config::default_known_hosts_path);
   let existing_known_hosts = known_hosts_path.as_ref().filter(|path| path.exists());
 
-  let any_jump = channels.iter().any(|c| !c.proxy_jumps.is_empty());
+  let any_jump = channels
+    .iter()
+    .flat_map(ChannelConfig::routes)
+    .any(|c| !c.proxy_jumps.is_empty());
   if any_jump && existing_known_hosts.is_none() {
     let where_ = known_hosts_path
       .as_ref()
@@ -1210,7 +1262,7 @@ pub fn check_jump_preflight(
     ));
   }
 
-  for ch in channels {
+  for ch in channels.iter().flat_map(ChannelConfig::routes) {
     for hop in &ch.proxy_jumps {
       let key_path = hop.key_path.clone();
       if seen_keys.insert(key_path.clone()) && !key_path.exists() {
@@ -1373,6 +1425,8 @@ strict = true
 
   fn connection(name: &str, direction: Direction, host: &str, port: u16) -> ConnectionConfig {
     ConnectionConfig {
+      via_ssh: None,
+      target: None,
       enabled: true,
       gateway_timeouts: None,
       name: name.into(),

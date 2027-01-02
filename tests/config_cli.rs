@@ -1088,3 +1088,96 @@ fn fully_disabled_skips_ipc_and_enable_checks_all_definitions() {
   assert!(!run(&dir, &["enable", "web"]).status.success());
   assert_eq!(fs::read_to_string(path).unwrap(), bad);
 }
+
+#[test]
+fn relay_edits_and_expansion_keep_the_destination_off_the_local_host() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  fs::write(
+    dir.path().join("hosts"),
+    "Host demo\n HostName b\n User alice\nHost other\n HostName c\n User bob\n",
+  )
+  .unwrap();
+  for style in ["", "[hosts.demo]", "[hosts.demo.existing]\nL=1234"] {
+    let src = format!(
+      "ssh_config='hosts'\n[auth.demo]\npassword='one'\n[auth.other]\npassword='secret'\n{style}\n"
+    );
+    fs::write(&path, &src).unwrap();
+    for (flag, alias) in [("-L", "other"), ("-R", "missing")] {
+      let out = run(
+        &dir,
+        &[
+          "add",
+          "db",
+          "--host",
+          "demo",
+          flag,
+          "5432",
+          "--via-ssh",
+          alias,
+        ],
+      );
+      assert!(!out.status.success(), "{out:?}");
+      assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+    let out = run(
+      &dir,
+      &[
+        "add",
+        "db",
+        "--host",
+        "demo",
+        "-R",
+        "auto:[::1]:5432",
+        "--via-ssh",
+        "other",
+      ],
+    );
+    assert!(out.status.success(), "{out:?}");
+    let out = run(&dir, &["validate", "--strict"]);
+    assert!(out.status.success(), "{out:?}");
+    let out = run(&dir, &["config", "expand"]);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("secret"));
+    let expanded: toml::Value = toml::from_str(&text).unwrap();
+    let db = expanded["channels"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|v| v["name"].as_str() == Some("db"))
+      .unwrap();
+    assert_eq!(db["target"].as_str(), Some("[::1]:5432"));
+    assert_eq!(db["via_ssh"].as_str(), Some("other"));
+    assert!(db.get("local").is_none());
+    assert!(toml::from_str::<ssh_channels_hub::config::AppConfig>(&text).is_ok());
+    for cmd in ["disable", "enable", "remove"] {
+      let out = run(&dir, &[cmd, "db"]);
+      assert!(out.status.success(), "{out:?}");
+    }
+  }
+}
+
+#[test]
+fn relay_requires_reverse_tcp_and_a_distinct_target_field() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  for bad in [
+    "L=80,via_ssh='c'",
+    "R=80,via_ssh=''",
+    "R=80,via_ssh='c',mode='http-gateway'",
+    "mixed=1080,via_ssh='c'",
+    "R=80,via_ssh='c',target=80",
+    "direction='remote->local',remote=80,target=80",
+    "direction='remote->local',remote=80,via_ssh='c',local=80",
+    "direction='remote->local',remote=80,via_ssh='c',target='unix:/tmp/socket'",
+  ] {
+    fs::write(&path, format!("[hosts.demo]\nx={{ {bad} }}")).unwrap();
+    assert!(!run(&dir, &["config", "expand"]).status.success(), "{bad}");
+  }
+  fs::write(
+    &path,
+    "[hosts.demo]\nx={R=80,via_ssh='missing',enabled=false}",
+  )
+  .unwrap();
+  assert!(run(&dir, &["validate"]).status.success());
+}

@@ -105,6 +105,8 @@ sessions.
 
 #### `ssh/local.rs`, `proxy.rs` and `socks5.rs`
 
+A `via_ssh` relay links a registered `forwarded-tcpip` listener to a `direct-tcpip` channel on the exit session. The manager groups exit dependencies by the same SSH route rules as ordinary channels. Each relay has one status row. The entry owns the listener and session diagnostics. Readiness also depends on exit health. Losing the exit cancels its streams while the entry listener stays registered.
+
 Fixed forwards use TCP or Unix streams. `SocketFiles` tracks local listener files created by the session. Binding and cleanup of socket files run on blocking threads. Reconnect and graceful stop wait for cleanup. Reverse dynamic proxies negotiate HTTP, SOCKS5 or mixed traffic and dial client-selected destinations locally.
 
 #### `http_gateway.rs`
@@ -269,6 +271,8 @@ src/
 `JumpClientHandler` 处理已校验的跳板 session。
 
 #### `ssh/local.rs`、`proxy.rs` 和 `socks5.rs`
+
+`via_ssh` 中转把入口端的 `forwarded-tcpip` 连接桥接到出口会话的 `direct-tcpip` 通道。出口依赖沿用普通通道的 SSH 路由分组规则。每条中转仅占一行状态，监听和会话诊断来自入口，就绪判断还会检查出口健康状态。出口断线时终止关联数据流，保留入口监听。
 
 固定转发使用 TCP 或 Unix 流。`SocketFiles` 跟踪本机会话创建的监听文件。绑定和清理在阻塞线程执行，重连和正常停止会等待清理完成。反向动态代理按配置选择 HTTP、SOCKS5 或混合协议，由本机根据客户端请求连接目标。
 
