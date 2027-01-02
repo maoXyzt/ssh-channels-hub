@@ -1,6 +1,6 @@
 //! Non-authenticating diagnostics. Never include credential values or parser excerpts.
+use super::CheckReport;
 use crate::{
-  CheckReport,
   config::{ChannelMode, ConnectionConfig, Direction, Endpoint},
   http_gateway::SessionGateways,
 };
@@ -86,7 +86,7 @@ async fn listener(
 ) -> Check {
   if let Some(status) = live {
     return Check::probe("listener", limit, async {
-      crate::check_channel(conn, &mut status.channels)
+      super::check_channel(conn, &mut status.channels)
         .await
         .map_err(|_| "Check channel match and live listener with status and test")
     })
@@ -111,12 +111,12 @@ pub(super) async fn run(
   let config_path = path.clone();
   let (config, channels, warnings, port) = tokio::task::spawn_blocking(move || {
     let mut validation = CheckReport::default();
-    let (config, channels) = crate::handle_validate(&config_path, false, true, &mut validation)?;
+    let (config, channels) = super::handle_validate(&config_path, false, true, &mut validation)?;
     Ok::<_, anyhow::Error>((
       config,
       channels,
       validation.warnings,
-      crate::daemon::read_port(&config_path),
+      super::daemon::read_port(&config_path),
     ))
   })
   .await
@@ -130,12 +130,12 @@ pub(super) async fn run(
   }
   if !json {
     crate::ui::success("Configuration and SSH preflight passed");
-    crate::print_diagnostics(&report.warnings, &[]);
+    super::print_diagnostics(&report.warnings, &[]);
   }
 
   let mut live = match port.map_err(|_| anyhow::anyhow!("Invalid service port metadata"))? {
     Some(port) => Some(
-      tokio::time::timeout(limit, crate::checked_live_status(&path, &config, port))
+      tokio::time::timeout(limit, super::checked_live_status(&path, &config, port))
         .await
         .context("Service status timed out")?
         .map_err(|_| {

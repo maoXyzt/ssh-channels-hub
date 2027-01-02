@@ -18,6 +18,16 @@ use std::path::PathBuf;
 #[command(
   about = "Manage SSH port-forwarding tunnels with auto-reconnect",
   long_about = None,
+  after_help = "Quick start
+  sch hosts
+  sch generate
+  sch validate
+  sch doctor
+  sch start -D
+  sch status
+
+Use -c FILE to select a configuration. Both sch and ssh-channels-hub accept the same commands.",
+
 )]
 #[command(propagate_version = true)]
 #[command(arg_required_else_help = true)]
@@ -40,6 +50,12 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+  /// Write a shell completion script for the invoked command name.
+  Completions {
+    #[arg(value_enum)]
+    shell: clap_complete::Shell,
+  },
+
   /// Start the service (foreground, or detached with -D).
   #[command(long_about = "\
 Bring up every channel defined in config.toml.

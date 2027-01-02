@@ -8,8 +8,9 @@
 
 ```text
 src/
-|- daemon.rs      Readiness pipe, instance lock and shutdown wait
-|- main.rs        CLI dispatch, IPC, runtime orchestration
+|- bin/           sch and ssh-channels-hub entry points
+|- app/daemon.rs  Readiness pipe, instance lock and shutdown wait
+|- app.rs         CLI dispatch, IPC, runtime orchestration
 |- lib.rs         public module exports
 |- cli.rs         clap command definitions
 |- config.rs      TOML models and runtime channel resolution
@@ -32,7 +33,7 @@ src/
 
 ### 2. Responsibilities
 
-#### `main.rs`
+#### `app.rs`
 
 Initializes logging, dispatches commands, manages foreground and daemon modes,
 stores runtime files, serves IPC requests, and coordinates `ServiceManager` and
@@ -45,9 +46,9 @@ Exports the modules used by integration tests and downstream Rust code.
 #### `cli.rs`
 
 Defines global options and the `start`, `stop`, `restart`, `status`, `validate`,
-`generate`, `hosts`, `wait`, `port`, `doctor` and `test` subcommands with `clap`.
+`generate`, `hosts`, `wait`, `port`, `doctor`, `completions` and `test` subcommands with `clap`.
 
-#### `doctor.rs`
+#### `app/doctor.rs`
 
 Runs local authentication checks and bounded connectivity probes. Reuses validation, IPC and live listener checks without starting a service.
 
@@ -80,7 +81,7 @@ unsupported, and warning states without starting a connection.
 
 #### `port_check.rs`
 
-Checks TCP bind availability and probes local TCP listeners. The `test` command handles local Unix connections in `main.rs`.
+Checks TCP bind availability and probes local TCP listeners. The `test` command handles local Unix connections in `app.rs`.
 
 #### `service.rs`
 
@@ -174,8 +175,9 @@ main
 
 ```text
 src/
-|- daemon.rs      就绪通知、实例锁和关闭等待
-|- main.rs        CLI 分发、IPC 和运行时编排
+|- bin/           sch 和 ssh-channels-hub 命令入口
+|- app/daemon.rs  就绪通知、实例锁和关闭等待
+|- app.rs         CLI 分发、IPC 和运行时编排
 |- lib.rs         公共模块导出
 |- cli.rs         clap 命令定义
 |- config.rs      TOML 模型和运行时 channel 解析
@@ -198,7 +200,7 @@ src/
 
 ### 2. 模块职责
 
-#### `main.rs`
+#### `app.rs`
 
 初始化日志、分发命令、管理前台和 daemon 模式、维护运行时文件、处理 IPC，并协调
 `ServiceManager` 与 Web 状态服务。
@@ -210,9 +212,9 @@ src/
 #### `cli.rs`
 
 使用 `clap` 定义全局选项以及 `start`、`stop`、`restart`、`status`、`validate`、
-`generate`、`hosts`、`wait`、`port`、`doctor` 和 `test` 子命令。
+`generate`、`hosts`、`wait`、`port`、`doctor`、`completions` 和 `test` 子命令。
 
-#### `doctor.rs`
+#### `app/doctor.rs`
 
 检查本地认证材料并执行带时限的连通性探测。复用配置校验、IPC 和在线监听检查，不启动服务。
 
@@ -243,7 +245,7 @@ src/
 
 #### `port_check.rs`
 
-检查 TCP 监听地址是否可用，探测本地 TCP 监听器。`test` 对 Unix Socket 的连接探测由 `main.rs` 处理。
+检查 TCP 监听地址是否可用，探测本地 TCP 监听器。`test` 对 Unix Socket 的连接探测由 `app.rs` 处理。
 
 #### `service.rs`
 

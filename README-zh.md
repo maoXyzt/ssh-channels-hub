@@ -219,6 +219,19 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 
 ## 命令
 
+`sch` 和 `ssh-channels-hub` 共用配置和后台服务。用你常用的命令名生成补全脚本。在当前会话中执行对应 Shell 的一行即可。
+
+```sh
+# Bash
+source <(sch completions bash)
+# Zsh
+autoload -Uz compinit && compinit && source <(sch completions zsh)
+# Fish
+sch completions fish | source
+# PowerShell
+sch completions powershell | Out-String | Invoke-Expression
+```
+
 | 命令 | 作用 |
 |---|---|
 | `start` | 前台运行（按 Ctrl+C 停止）。 |

@@ -1,3 +1,6 @@
+mod app;
+#[doc(hidden)]
+pub use app::cli_main;
 pub mod cli;
 pub mod config;
 pub mod error;

@@ -218,6 +218,19 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 
 ## Commands
 
+Both `sch` and `ssh-channels-hub` use the same configuration and daemon. Generate completions with the command name you use. For the current session, run the line for your shell.
+
+```sh
+# Bash
+source <(sch completions bash)
+# Zsh
+autoload -Uz compinit && compinit && source <(sch completions zsh)
+# Fish
+sch completions fish | source
+# PowerShell
+sch completions powershell | Out-String | Invoke-Expression
+```
+
 
 | Command | What it does |
 |---|---|
