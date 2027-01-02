@@ -1,3 +1,4 @@
+use crate::diagnostic::{self, Advice};
 mod daemon;
 mod doctor;
 use crate::{cli, config, host_check, port_check, service, ssh_config, ui, web};
@@ -108,7 +109,10 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       strict,
       json,
     } => {
-      let mut report = CheckReport::default();
+      let mut report = CheckReport {
+        failure: Some(diagnostic::CONFIG),
+        ..Default::default()
+      };
       let result =
         handle_validate(&config.unwrap_or(config_path), strict, json, &mut report).map(|_| ());
       report.finish(result, json)?;
@@ -124,7 +128,10 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       handle_hosts(ssh_config, format).await?;
     }
     Commands::Test { json } => {
-      let mut report = CheckReport::default();
+      let mut report = CheckReport {
+        failure: Some(diagnostic::TEST),
+        ..Default::default()
+      };
       let result = handle_test(config_path, json, &mut report).await;
       report.finish(result, json)?;
     }
@@ -660,7 +667,7 @@ struct StatusFrame {
   pid: Option<String>,
   note: Option<String>,
   config_missing: bool,
-  config_error: Option<String>,
+  config_error: Option<(String, Advice)>,
 }
 
 /// Compose the next status frame. Tries IPC first; falls back to reading
@@ -693,7 +700,10 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
         pid: None,
         note: None,
         config_missing: false,
-        config_error: Some(format!("Failed to query daemon status: {}", e)),
+        config_error: Some((
+          format!("Failed to query daemon status: {}", e),
+          diagnostic::IPC,
+        )),
       };
     }
     Err(_) => {}
@@ -742,12 +752,14 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
           channels,
         },
         pid: None,
-        note: Some("Service is not running. Start with: `ssh-channels-hub start -D`".to_string()),
+        note: Some(
+          "Service is not running. Run `schub start -D` with the same -c option.".to_string(),
+        ),
         config_missing: false,
         config_error: None,
       }
     }
-    Err(e) => StatusFrame {
+    Err(_) => StatusFrame {
       status: service::ServiceStatus {
         state: ServiceState::Stopped,
         channels: Vec::new(),
@@ -755,7 +767,10 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
       pid: None,
       note: None,
       config_missing: false,
-      config_error: Some(e.to_string()),
+      config_error: Some((
+        "Could not read or parse configuration".into(),
+        diagnostic::CONFIG,
+      )),
     },
   }
 }
@@ -794,25 +809,35 @@ fn draw_status_frame(
   json: bool,
 ) -> AnyhowResult<()> {
   let rows = selected_rows(frame, view);
+  let issue = if frame.config_missing {
+    diagnostic::CONFIG
+  } else if let Some((_, advice)) = &frame.config_error {
+    *advice
+  } else {
+    diagnostic::SELECTION
+  };
   if json {
-    println!(
-      "{}",
-      serde_json::json!({
-        "state":service_state_label(&frame.status.state),
-        "ready":ready(&frame.status,None),
-        "error":rows.as_ref().err(),
-        "channels":rows.as_deref().unwrap_or_default().iter().map(|row|channel_status_to_wire(row)).collect::<Vec<_>>(),
-      })
-    );
+    let mut snapshot = serde_json::json!({
+      "state":service_state_label(&frame.status.state),
+      "ready":ready(&frame.status,None),
+      "error":rows.as_ref().err(),
+      "channels":rows.as_deref().unwrap_or_default().iter().map(|row|channel_status_to_wire(row)).collect::<Vec<_>>(),
+    });
+    if rows.is_err() {
+      snapshot["advice"] = serde_json::json!(issue);
+    }
+    println!("{snapshot}");
   } else if frame.config_missing {
     ui::header("📋", "Service Status");
     ui::fail(format!("Configuration file not found: {}", path.display()));
+    ui::hint(issue.to_string());
     ui::hint("Run `schub generate` to scaffold a config.toml from ~/.ssh/config.");
     if view.name.is_none() {
       return Ok(());
     }
-  } else if let Some(err) = &frame.config_error {
-    ui::fail(format!("Failed to load configuration: {err}"));
+  } else if let Some((err, _)) = &frame.config_error {
+    ui::fail(format!("Status unavailable: {err}"));
+    ui::hint(issue.to_string());
   } else if let Ok(rows) = &rows {
     ui::print_status_view(
       &frame.status,
@@ -823,6 +848,7 @@ fn draw_status_frame(
       view.verbose || view.name.is_some(),
     );
   } else if let Err(reason) = rows {
+    ui::hint(issue.to_string());
     ui::fail(format!(
       "{}: {reason}",
       view.name.as_deref().unwrap_or("status")
@@ -927,6 +953,7 @@ async fn handle_status(
 
 #[derive(Default, serde::Serialize)]
 struct CheckReport {
+  failure: Option<Advice>,
   warnings: Vec<String>,
   errors: Vec<String>,
   channels: Vec<serde_json::Value>,
@@ -934,14 +961,23 @@ struct CheckReport {
 
 impl CheckReport {
   fn finish(mut self, result: AnyhowResult<()>, json: bool) -> AnyhowResult<()> {
+    let advice = result.is_err().then_some(self.failure).flatten();
+    if let Some(help) = advice
+      && !json
+    {
+      crate::ui::hint(help.to_string());
+      crate::ui::hint(diagnostic::GUIDE);
+    }
     if json {
       if let Err(error) = &result {
         self.errors.push(error.to_string());
       }
-      println!(
-        "{}",
-        serde_json::json!({"ok":result.is_ok(),"warnings":self.warnings,"errors":self.errors,"channels":self.channels})
-      );
+      let mut output = serde_json::json!({"ok":result.is_ok(),"warnings":self.warnings,"errors":self.errors,"channels":self.channels});
+      if let Some(help) = advice {
+        output["advice"] = serde_json::json!(help);
+        output["help_url"] = diagnostic::GUIDE.into();
+      }
+      println!("{output}");
     }
     result
   }
@@ -1728,8 +1764,8 @@ health = "Connected"
     assert!(
       frame
         .config_error
-        .as_deref()
-        .is_some_and(|e| e.contains("Failed to query daemon status")),
+        .as_ref()
+        .is_some_and(|(e, _)| e.contains("Failed to query daemon status")),
       "expected daemon query error, got {:?}",
       frame.config_error
     );

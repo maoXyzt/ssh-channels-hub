@@ -1,5 +1,6 @@
 //! Non-authenticating diagnostics. Never include credential values or parser excerpts.
 use super::CheckReport;
+use crate::diagnostic::{self, Advice};
 use crate::{
   config::{ChannelMode, ConnectionConfig, Direction, Endpoint},
   http_gateway::SessionGateways,
@@ -21,6 +22,8 @@ struct Check {
   check: &'static str,
   status: Status,
   message: &'static str,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  advice: Option<Advice>,
 }
 
 impl Check {
@@ -29,19 +32,29 @@ impl Check {
       check,
       status,
       message,
+      advice: None,
+    }
+  }
+
+  fn failed(check: &'static str, message: &'static str, advice: Advice) -> Self {
+    Self {
+      check,
+      status: Status::Fail,
+      message,
+      advice: Some(advice),
     }
   }
 
   async fn probe(check: &'static str, limit: Duration, task: impl Future<Output = Probe>) -> Self {
     match tokio::time::timeout(limit, task).await {
       Ok(Ok(message)) => Self::new(check, Status::Pass, message),
-      Ok(Err(message)) => Self::new(check, Status::Fail, message),
-      Err(_) => Self::new(check, Status::Fail, "Probe timed out"),
+      Ok(Err((message, advice))) => Self::failed(check, message, advice),
+      Err(_) => Self::failed(check, "Probe timed out", diagnostic::TIMEOUT),
     }
   }
 }
 
-type Probe = Result<&'static str, &'static str>;
+type Probe = Result<&'static str, (&'static str, Advice)>;
 
 async fn available(local: &Endpoint) -> Probe {
   #[cfg(unix)]
@@ -49,14 +62,20 @@ async fn available(local: &Endpoint) -> Probe {
     let path = path.to_owned();
     return tokio::task::spawn_blocking(move || crate::ssh::check_unix_listener(&path))
       .await
-      .map_err(|_| "Socket check failed")?
+      .map_err(|_| ("Socket check failed", diagnostic::BIND))?
       .map(|_| "Unused Unix path in a private directory")
-      .map_err(|_| "Check socket path, directory owner and mode 0700");
+      .map_err(|_| ("Unix listener unavailable", diagnostic::BIND));
   }
   TcpListener::bind((local.host.as_str(), local.port))
     .await
     .map(|_| "Local TCP bind succeeded")
-    .map_err(|_| "Check local address, permissions or occupied port")
+    .map_err(|error| {
+      if error.kind() == std::io::ErrorKind::AddrInUse {
+        ("TCP address already in use", diagnostic::PORT_BUSY)
+      } else {
+        ("Cannot bind local TCP address", diagnostic::BIND)
+      }
+    })
 }
 
 async fn upstream(endpoint: &Endpoint, mode: ChannelMode, tls: &SessionGateways) -> Probe {
@@ -64,19 +83,20 @@ async fn upstream(endpoint: &Endpoint, mode: ChannelMode, tls: &SessionGateways)
     return tls
       .probe_tls(&endpoint.host, endpoint.port)
       .await
-      .map(|_| "TLS handshake and certificate verification succeeded");
+      .map(|_| "TLS handshake and certificate verification succeeded")
+      .map_err(|message| (message, diagnostic::UPSTREAM));
   }
   #[cfg(unix)]
   if let Some(path) = endpoint.unix_path() {
     return tokio::net::UnixStream::connect(path)
       .await
       .map(|_| "Unix upstream accepted a connection")
-      .map_err(|_| "Check Unix destination and permissions");
+      .map_err(|_| ("Unix upstream unreachable", diagnostic::UPSTREAM));
   }
   TcpStream::connect((endpoint.host.as_str(), endpoint.port))
     .await
     .map(|_| "TCP upstream accepted a connection")
-    .map_err(|_| "Check local upstream DNS and TCP listener")
+    .map_err(|_| ("TCP upstream unreachable", diagnostic::UPSTREAM))
 }
 
 async fn listener(
@@ -88,7 +108,7 @@ async fn listener(
     return Check::probe("listener", limit, async {
       super::check_channel(conn, &mut status.channels)
         .await
-        .map_err(|_| "Check channel match and live listener with status and test")
+        .map_err(|_| ("Live listener unavailable or ambiguous", diagnostic::LIVE))
     })
     .await;
   }
@@ -108,6 +128,7 @@ pub(super) async fn run(
   json: bool,
   report: &mut CheckReport,
 ) -> Result<()> {
+  report.failure = Some(diagnostic::CONFIG);
   let config_path = path.clone();
   let (config, channels, warnings, port) = tokio::task::spawn_blocking(move || {
     let mut validation = CheckReport::default();
@@ -133,6 +154,7 @@ pub(super) async fn run(
     super::print_diagnostics(&report.warnings, &[]);
   }
 
+  report.failure = Some(diagnostic::IPC);
   let mut live = match port.map_err(|_| anyhow::anyhow!("Invalid service port metadata"))? {
     Some(port) => Some(
       tokio::time::timeout(limit, super::checked_live_status(&path, &config, port))
@@ -144,6 +166,7 @@ pub(super) async fn run(
     ),
     None => None,
   };
+  report.failure = Some(diagnostic::CHECKS);
   let mut first_hops = HashMap::new();
   let tls = SessionGateways::default();
   let mut failures = 0;
@@ -155,10 +178,10 @@ pub(super) async fn run(
         "Local credential material available, no login attempted",
       )
     } else {
-      Check::new(
+      Check::failed(
         "auth",
-        Status::Fail,
-        "Check password, IdentityFile, passphrase and jump keys",
+        "Missing or unusable credential material",
+        diagnostic::AUTH,
       )
     };
     let hop = channel
@@ -173,7 +196,7 @@ pub(super) async fn run(
           TcpStream::connect(hop)
             .await
             .map(|_| "First SSH hop accepted TCP")
-            .map_err(|_| "Check first SSH hop DNS, port and firewall")
+            .map_err(|_| ("First SSH hop unreachable", diagnostic::FIRST_HOP))
         })
         .await;
         first_hops.insert(hop, check);
@@ -200,6 +223,9 @@ pub(super) async fn run(
       println!("{}", conn.name);
       for check in &checks {
         println!("  [{:?}] {} — {}", check.status, check.check, check.message);
+        if let Some(advice) = check.advice {
+          println!("    {advice}");
+        }
       }
     }
     report
@@ -218,6 +244,7 @@ mod tests {
     let check = Check::probe("first_hop", Duration::from_secs(1), std::future::pending()).await;
     assert_eq!(check.status, Status::Fail);
     assert_eq!(check.message, "Probe timed out");
+    assert_eq!(check.advice.unwrap().code, "PROBE_TIMEOUT");
   }
 
   #[tokio::test]

@@ -1,4 +1,5 @@
 mod app;
+mod diagnostic;
 #[doc(hidden)]
 pub use app::cli_main;
 pub mod cli;

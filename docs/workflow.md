@@ -69,6 +69,8 @@ The command parses TOML, resolves every SSH alias and auth method, validates
 directions and endpoints, and performs jump-host key-file and `known_hosts`
 preflight checks without starting listeners. It checks reverse Unix path conflicts during route grouping. Use `validate --strict` to treat warnings as errors.
 
+Failed `validate`, `test` and `doctor` reports include `advice` (`code`, `field`, `hint`) and `help_url` in JSON. Failed `doctor` checks and status snapshot errors also include `advice`. Match `code` in scripts. Human hints may change.
+
 #### `doctor`
 
 Run `ssh-channels-hub doctor -c config.toml` before starting or while the service is running.
@@ -257,6 +259,8 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 解析 TOML，解析每个 SSH alias 和认证方式，校验 direction 与 endpoint，并在不启动
 监听器的情况下检查跳板密钥文件和 `known_hosts`。路由分组时检查反向 Unix 路径冲突。`validate --strict` 将警告视为错误。
+
+`validate`、`test` 和 `doctor` 的失败 JSON 报告附带 `advice`（`code`、`field`、`hint`）和 `help_url`。`doctor` 的失败检查项和 `status` 的错误快照也会附带 `advice`。脚本请匹配 `code`，提示文案可能调整。
 
 #### `doctor`
 
