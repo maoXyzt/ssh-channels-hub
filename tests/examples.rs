@@ -64,6 +64,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       "reverse-socks5" => vec!["SOCKS5"],
       "http-gateway" => vec!["gateway"],
       "remote-forward" | "forward-existing-proxy" | "https-passthrough" => vec!["remote"],
+      "grouped" => vec!["local"],
       "multiple-channels" => vec!["local", "remote", "local"],
       "proxy-jump" => {
         assert_eq!(channels[0].proxy_jumps[0].alias, "bastion");
@@ -111,6 +112,7 @@ fn guide_toml_blocks_parse_and_resolve() {
   for path in [
     "README.md",
     "README-zh.md",
+    "docs/workflow.md",
     "docs/HowToUse.md",
     "docs/configuration.md",
     "docs/testing.md",
@@ -159,6 +161,7 @@ fn standalone_guide_commands_match_the_cli() {
     "README-zh.md",
     "examples/README.md",
     "examples/README-zh.md",
+    "docs/workflow.md",
     "docs/HowToUse.md",
     "docs/configuration.md",
     "docs/testing.md",
@@ -167,10 +170,10 @@ fn standalone_guide_commands_match_the_cli() {
     let contents = std::fs::read_to_string(path).unwrap();
     // The standalone hub commands use literal arguments without shell quoting.
     for (index, line) in contents.lines().enumerate() {
-      if !line.starts_with("ssh-channels-hub ") {
+      if !line.starts_with("ssh-channels-hub ") && !line.starts_with("schub ") {
         continue;
       }
-      let command = line.split('#').next().unwrap();
+      let command = line.split(['#', '|']).next().unwrap();
       if let Err(error) = Cli::try_parse_from(command.split_whitespace()) {
         assert_eq!(
           error.kind(),

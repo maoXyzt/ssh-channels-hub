@@ -147,13 +147,16 @@ pub(super) async fn run(
   })?;
   report.warnings = warnings;
   if channels.is_empty() {
-    report.warnings.push("No channels configured".into());
+    report.warnings.push("No enabled channels".into());
   }
   if !json {
     crate::ui::success("Configuration and SSH preflight passed");
     super::print_diagnostics(&report.warnings, &[]);
   }
 
+  if channels.is_empty() {
+    return Ok(());
+  }
   report.failure = Some(diagnostic::IPC);
   let mut live = match port.map_err(|_| anyhow::anyhow!("Invalid service port metadata"))? {
     Some(port) => Some(
@@ -170,7 +173,7 @@ pub(super) async fn run(
   let mut first_hops = HashMap::new();
   let tls = SessionGateways::default();
   let mut failures = 0;
-  for (conn, channel) in config.channels.iter().zip(&channels) {
+  for (conn, channel) in config.active_channels().zip(&channels) {
     let auth = if crate::ssh::check_auth_material(channel).await.is_ok() {
       Check::new(
         "auth",

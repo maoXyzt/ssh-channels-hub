@@ -231,12 +231,13 @@ async fn exercise(
     let output = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
       .env("HOME", home)
       .current_dir(home)
-      .args(["status", "--verbose"])
+      .args(["status", "--verbose", "--require-all"])
       .output()
       .await
       .unwrap();
     let status = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{status}");
+    assert!(!status.contains("paused-route"), "{status}");
     let rows: Vec<_> = status
       .lines()
       .filter(|line| line.contains("Session ·"))
@@ -296,6 +297,11 @@ async fn mixed_proxy_survives_ssh_reconnect() {
 enabled = false
 [auth.fixture]
 password = "fixture"
+[[channels]]
+name = "paused-route"
+host = "missing"
+L = "{local_port}:80"
+enabled = false
 [[channels]]
 name = "proxy"
 hostname = "fixture"

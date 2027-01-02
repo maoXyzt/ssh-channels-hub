@@ -1,0 +1,15 @@
+# Requires v0.13.0. Define my-server in ~/.ssh/config and check its host key.
+# Use a copy so toggling a channel leaves this example untouched.
+#   cp examples/grouped.toml project.toml
+#   schub -c project.toml list --all
+#   schub -c project.toml config expand
+#   schub -c project.toml validate
+#   schub -c project.toml start -D
+#   schub -c project.toml wait --channel db
+#   schub -c project.toml port db
+# Connect locally to the printed port with a PostgreSQL client.
+# Stop the service with schub -c project.toml stop.
+[hosts.my-server]
+db = { L = "auto:5432" }
+# Enable only after starting a local site on port 3000.
+preview = { R = "18080:3000", enabled = false }

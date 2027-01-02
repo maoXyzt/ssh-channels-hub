@@ -45,7 +45,7 @@ pub fn cli_main(name: &'static str) -> AnyhowResult<()> {
       Commands::Status { json: true, .. }
         | Commands::Validate { json: true, .. }
         | Commands::Config { .. }
-        | Commands::List { json: true }
+        | Commands::List { json: true, .. }
         | Commands::Test { json: true }
         | Commands::Doctor { json: true, .. }
         | Commands::Port { .. }
@@ -124,8 +124,8 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Config {
       command: cli::ConfigCommand::Expand { json },
     } => tokio::task::spawn_blocking(move || channels::expand(&config_path, json)).await??,
-    Commands::List { json } => {
-      tokio::task::spawn_blocking(move || channels::list(&config_path, json)).await??
+    Commands::List { json, all } => {
+      tokio::task::spawn_blocking(move || channels::list(&config_path, json, all)).await??
     }
     Commands::Add {
       name,
@@ -135,12 +135,31 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     } => {
       tokio::task::spawn_blocking(move || {
         let (channel, spec) = channels::forward(name, host, local, reverse)?;
-        channels::edit(&config_path, &channel.name, Some((&channel, &spec)))
+        channels::edit(
+          &config_path,
+          &channel.name,
+          channels::Edit::Add(&channel, &spec),
+        )
+      })
+      .await??
+    }
+    Commands::Enable { name } => {
+      tokio::task::spawn_blocking(move || {
+        channels::edit(&config_path, &name, channels::Edit::SetEnabled(true))
+      })
+      .await??
+    }
+    Commands::Disable { name } => {
+      tokio::task::spawn_blocking(move || {
+        channels::edit(&config_path, &name, channels::Edit::SetEnabled(false))
       })
       .await??
     }
     Commands::Remove { name } => {
-      tokio::task::spawn_blocking(move || channels::edit(&config_path, &name, None)).await??
+      tokio::task::spawn_blocking(move || {
+        channels::edit(&config_path, &name, channels::Edit::Remove)
+      })
+      .await??
     }
     Commands::Init { ssh_config } => {
       let output = config_path.clone();
@@ -231,7 +250,7 @@ async fn handle_start(
     .checked_web_port()
     .context("Failed local listener validation")?;
   let ssh_config_path = config.ssh_config_path();
-  ui::kv("Channels", config.channels.len());
+  ui::kv("Channels", config.active_channels().count());
   ui::kv_dim("SSH config", ssh_config_path.display());
 
   info!("Configuration loaded successfully");
@@ -758,8 +777,7 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
       // Build a Stopped ServiceStatus from the declared channels so the
       // renderer can show the topology the user is going to bring up.
       let channels: Vec<service::ChannelStatus> = config
-        .channels
-        .iter()
+        .active_channels()
         .map(|c| service::ChannelStatus {
           name: c.name.clone(),
           hostname: c.hostname.clone(),
@@ -1374,6 +1392,7 @@ async fn checked_live_status(
   port: u16,
 ) -> AnyhowResult<service::ServiceStatus> {
   // Do not send an IPC command to a configured listener via stale metadata.
+  // A disabled listener may still be running until the next restart.
   for local in config.channels.iter().filter_map(|c| c.listener()) {
     if local.port == port && local.unix_path().is_none() {
       let mut addresses = tokio::time::timeout(
@@ -1420,18 +1439,18 @@ async fn handle_test(
   } else {
     config?
   };
-  if config.channels.is_empty() {
+  if config.active_channels().next().is_none() {
     if !json {
-      ui::warn("No channels configured.");
+      ui::warn("No enabled channels.");
     }
-    report.warnings.push("No channels configured.".into());
+    report.warnings.push("No enabled channels.".into());
     return Ok(());
   }
   let port = daemon::read_port(&config_path)?
     .context("Cannot verify channels without live service status")?;
   let mut status = checked_live_status(&config_path, &config, port).await?;
   let mut failed = 0;
-  for conn in &config.channels {
+  for conn in config.active_channels() {
     let check = check_channel(conn, &mut status.channels).await;
     let ok = check.is_ok();
     let message = match check {
@@ -1455,7 +1474,7 @@ async fn handle_test(
     }
   }
   if !json {
-    ui::kv("Passed", config.channels.len() - failed);
+    ui::kv("Passed", config.active_channels().count() - failed);
     ui::kv("Failed", failed);
     ui::hint(
       "Application reachability was not tested. Use a protocol client from the listener side.",

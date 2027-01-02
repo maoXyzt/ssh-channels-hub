@@ -8,6 +8,15 @@ Use port zero only on the listening side. Quoted TCP destinations with port
 zero now fail validation. Set the actual destination port before upgrading.
 Unix socket destinations are unaffected.
 
+Existing `[[channels]]` definitions default to enabled. Use `schub list --all`
+to include disabled entries. Run `schub config expand` to inspect explicit
+fields offline. Its output omits authentication overrides, so keep your original
+configuration. Grouped files require globally unique channel names.
+
+Rust callers constructing `ConnectionConfig` must set `enabled: true` to retain
+existing behavior. Exhaustive matches on `cli::Commands` should handle `Config`,
+`Enable`, `Disable` and the new `all` field on `List`.
+
 ## [0.12.0] - 2027-01-02
 
 ### Upgrade notes

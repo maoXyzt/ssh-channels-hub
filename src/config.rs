@@ -327,6 +327,8 @@ pub struct GatewayTimeouts {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(try_from = "shorthand::RawChannel")]
 pub struct ConnectionConfig {
+  /// Inactive definitions are retained for editing but do not create routes.
+  pub enabled: bool,
   pub name: String,
   /// SSH config Host alias (the `<alias>` in a `Host <alias>` block).
   pub hostname: String,
@@ -738,13 +740,24 @@ impl AppConfig {
       .unwrap_or_else(ssh_config::default_ssh_config_path)
   }
 
+  /// Enabled channels in declaration order, shared by runtime and probes.
+  pub fn active_channels(&self) -> impl Iterator<Item = &ConnectionConfig> {
+    self.channels.iter().filter(|c| c.enabled)
+  }
+
   /// Reject local listeners that the operating system cannot bind together.
   pub fn validate_local_listeners(&self) -> Result<()> {
     // ponytail: O(n²) startup validation; use indexed bind keys if channel counts become large.
     for (index, left) in self.channels.iter().enumerate() {
+      if !left.enabled {
+        continue;
+      }
       let Some(a) = left.listener() else { continue };
 
       for right in &self.channels[index + 1..] {
+        if !right.enabled {
+          continue;
+        }
         if let Some(path) = a.unix_path()
           && right.listener().and_then(Endpoint::unix_path) == Some(path)
         {
@@ -777,7 +790,7 @@ impl AppConfig {
     }
 
     let conflicts = |port| {
-      self.channels.iter().find_map(|channel| {
+      self.active_channels().find_map(|channel| {
         let local = channel.listener()?;
         (port != 0 && local.port == port && listen_hosts_conflict(WEB_HOST, &local.host))
           .then_some((channel, local))
@@ -808,6 +821,10 @@ impl AppConfig {
   /// Build runtime channel configs by resolving each `[[channels]]` entry against
   /// the SSH config and applying any `[auth.<alias>]` overrides.
   pub fn build_channels(&self) -> Result<Vec<ChannelConfig>> {
+    // A legacy empty configuration still checks its SSH file before restart.
+    if !self.channels.is_empty() && self.active_channels().next().is_none() {
+      return Ok(Vec::new());
+    }
     let ssh_config_path = self.ssh_config_path();
     let entries = ssh_config::parse_ssh_config(&ssh_config_path).map_err(|e| {
       AppError::Config(format!(
@@ -823,7 +840,7 @@ impl AppConfig {
     let default_keys = ssh_config::default_identity_file_candidates();
 
     let mut channels = Vec::new();
-    for conn in &self.channels {
+    for conn in self.active_channels() {
       conn.validate()?;
       let entry = by_alias
         .get(conn.hostname.as_str())
@@ -1356,6 +1373,7 @@ strict = true
 
   fn connection(name: &str, direction: Direction, host: &str, port: u16) -> ConnectionConfig {
     ConnectionConfig {
+      enabled: true,
       gateway_timeouts: None,
       name: name.into(),
       hostname: "server".into(),

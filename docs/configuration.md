@@ -59,6 +59,7 @@ strict = false
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `ssh_config` | string | `~/.ssh/config` | SSH config path |
+| `hosts` | table | `{}` | Definitions keyed by SSH alias and channel name |
 | `channels` | array | `[]` | Channel definitions; see section 3.2 |
 | `auth` | table | `{}` | Password/passphrase overrides by alias; see section 3.3 |
 | `reconnection` | table | defaults | Reconnection policy; see section 3.5 |
@@ -66,13 +67,18 @@ strict = false
 
 #### 3.2 `[[channels]]`
 
+From v0.13.0, try `db = { L = "auto:5432" }` under `[hosts.my-server]`. Group keys supply the host and globally unique name. See [port and proxy shortcuts](workflow.md#short-forms).
+
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `enabled` | boolean | no | Defaults to true. Disabled entries stay in the file and are skipped at the next start |
+| `L` / `R` | integer or string | no | Local or remote listener, replacing direction, local and remote |
+| `socks5` / `http` / `mixed` | integer or string | no | Remote loopback proxy listener port, replacing the full proxy definition |
 | `name` | string | yes | Unique channel name |
-| `hostname` | string | yes | `Host <alias>` from SSH config |
-| `direction` | string | yes | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
-| `local` | string | conditional | Local address, required only for `tcp` and `http-gateway` |
-| `remote` | string | yes | Endpoint on the SSH-server side |
+| `hostname` / `host` | string | yes | `Host <alias>` from SSH config |
+| `direction` | string | explicit TCP only | `"local->remote"` (`ssh -L`) or `"remote->local"` (`ssh -R`) |
+| `local` | integer or string | conditional | Local address, required only for `tcp` and `http-gateway` |
+| `remote` | integer or string | without shortcuts | Endpoint on the SSH-server side |
 | `mode` | string | no | `"tcp"` (default), `"http-gateway"`, `"socks5"`, `"http"`, `"mixed"` |
 
 The meanings are fixed: `local` always means this machine and `remote` always
@@ -641,6 +647,7 @@ strict = false
 | 字段 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `ssh_config` | string | `~/.ssh/config` | SSH config 文件路径 |
+| `hosts` | table | `{}` | 按 SSH 别名和通道名组织的定义 |
 | `channels` | array | `[]` | channel 定义，见 §3.2 |
 | `auth` | table | `{}` | 按 alias 提供密码 / passphrase，见 §3.3 |
 | `reconnection` | table | 默认值 | 重连策略，见 §3.5 |
@@ -648,13 +655,18 @@ strict = false
 
 #### 3.2 `[[channels]]`
 
+v0.13.0 可用 `[hosts.my-server]` 下的 `db = { L = "auto:5432" }`。使用分组时，主机和名称由键名指定，通道名必须全局唯一。[端口与代理简写](workflow.md#配置简写)
+
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `enabled` | boolean | 可选 | 默认为 true。禁用后保留配置，下次启动跳过此通道 |
+| `L` / `R` | integer or string | 可选 | 本地或远端监听，取代 direction、local 和 remote |
+| `socks5` / `http` / `mixed` | integer or string | 可选 | 远端回环代理监听端口，替代完整代理定义 |
 | `name` | string | ✅ | channel 唯一标识 |
-| `hostname` | string | ✅ | SSH config 中的 `Host <alias>` 别名 |
-| `direction` | string | ✅ | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
-| `local` | string | 按模式 | 本机地址，仅 `tcp` 和 `http-gateway` 必填 |
-| `remote` | string | ✅ | 远端这一侧的地址 |
+| `hostname` / `host` | string | ✅ | SSH config 中的 `Host <alias>` 别名 |
+| `direction` | string | 完整 TCP 写法必填 | `"local->remote"`(ssh -L) 或 `"remote->local"`(ssh -R) |
+| `local` | integer or string | 按模式 | 本机地址，仅 `tcp` 和 `http-gateway` 必填 |
+| `remote` | integer or string | 未用简写时必填 | 远端这一侧的地址 |
 | `mode` | string | 可选 | `"tcp"`（默认）、`"http-gateway"`、`"socks5"`、`"http"`、`"mixed"` |
 
 **字段语义恒定**:`local` 永远表示本机这一侧、`remote` 永远表示 SSH 服务器这一侧 —— 与 `direction` 无关。变动的只是「谁监听 / 谁连接」:

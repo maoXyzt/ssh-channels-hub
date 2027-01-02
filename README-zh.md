@@ -31,7 +31,7 @@
 uvx ssh-channels-hub --help
 ```
 
-短命令 `schub` 从 v0.12.0 开始提供。发版前请从源码构建体验新命令。发布后免安装运行可用 `uvx --from ssh-channels-hub schub --help`。`uvx schub` 会查找另一个包名。
+短命令 `schub` 从 v0.12.0 开始提供。免安装运行可用 `uvx --from ssh-channels-hub schub --help`。`uvx schub` 会查找另一个包名。
 
 也可以在已激活的 Python 虚拟环境中用 `pip` 安装：
 
@@ -119,7 +119,7 @@ v0.13.0 支持按 SSH 别名分组。使用 `schub config expand` 或 `schub con
 ```toml
 [hosts.my-server]
 db = { L = "auto:5432" }
-preview = { R = "8080:3000" }
+preview = { R = "8080:3000", enabled = false }
 ```
 
 从 v0.13.0 起，`[[channels]]` 可以用 `host = "my-server"` 和 `L = "auto:5432"` 创建动态本地监听。反向转发可用 `R = "8080:3000"`。详见[配置简写](docs/workflow.md#配置简写)。
@@ -264,7 +264,9 @@ schub completions powershell | Out-String | Invoke-Expression
 | `test` | 通过 IPC 核对运行状态，检查本地监听和反向注册。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
 | 诊断帮助 | 查看[错误码与处理方法](docs/troubleshooting.md#诊断码)。 |
 | `init [--ssh-config FILE]` | 交互创建配置，用 `-c FILE` 指定输出路径。 |
-| `list [--json]`、`add`、`remove` | [查看与编辑](docs/workflow.md#编辑通道)已有配置中的通道。编辑不支持符号链接，Unix 下文件须归当前用户所有且硬链接数为 1。 |
+| `enable NAME`、`disable NAME` | 修改配置，下次启动或重启生效。`list --all` 同时列出已禁用通道。[分组示例](examples/grouped.toml) |
+| `config expand [--json]` | 离线展开配置，保留禁用通道，省略认证覆盖配置。 |
+| `list [--all] [--json]`、`add`、`remove` | [查看与编辑](docs/workflow.md#编辑通道)已有配置中的通道。编辑不支持符号链接，Unix 下文件须归当前用户所有且硬链接数为 1。 |
 | `doctor [--json] [--timeout 5]` | 检查配置、本地认证材料、首跳 TCP 连通性、监听和固定本地上游。[探测范围](docs/workflow.md#doctor-1) |
 | `validate` | 解析通道并列出配置问题。加 `--strict` 可在有警告时返回失败。 |
 | `generate -o draft.toml` | 根据 SSH 别名生成注释模板。加 `--force` 可替换已有普通文件。 |

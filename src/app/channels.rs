@@ -15,17 +15,23 @@ fn parse(contents: &str) -> Result<AppConfig> {
   })
 }
 
-pub(super) fn list(path: &Path, json: bool) -> Result<()> {
-  let config = parse(&fs::read_to_string(path).context("Read configuration")?)?;
+pub(super) fn list(path: &Path, json: bool, all: bool) -> Result<()> {
+  let mut config = parse(&fs::read_to_string(path).context("Read configuration")?)?;
+  if !all {
+    config.channels.retain(|c| c.enabled);
+  }
   if json {
     println!("{}", serde_json::to_string(&config.channels)?);
   } else if config.channels.is_empty() {
-    println!("No channels configured.");
+    println!("No matching channels.");
   } else {
-    println!("NAME\tSSH HOST\tDIRECTION\tLOCAL\tREMOTE\tMODE");
+    println!(
+      "NAME\tSSH HOST\tDIRECTION\tLOCAL\tREMOTE\tMODE{}",
+      if all { "\tSTATE" } else { "" }
+    );
     for c in config.channels {
       println!(
-        "{}\t{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}\t{}\t{}{}",
         single_line(&c.name),
         single_line(&c.hostname),
         c.direction.as_arrow(),
@@ -33,7 +39,14 @@ pub(super) fn list(path: &Path, json: bool) -> Result<()> {
           .map(|e| single_line(&e.to_string()))
           .unwrap_or_else(|| "-".into()),
         single_line(&c.remote.to_string()),
-        c.mode.label()
+        c.mode.label(),
+        if !all {
+          ""
+        } else if c.enabled {
+          "\tenabled"
+        } else {
+          "\tdisabled"
+        }
       );
     }
   }
@@ -58,6 +71,7 @@ pub(super) fn forward(
   let (local, remote) = crate::config::forward_endpoints(direction, &spec)?;
   Ok((
     ConnectionConfig {
+      enabled: true,
       name,
       hostname,
       direction,
@@ -141,17 +155,73 @@ fn channel_lines(
   Ok(())
 }
 
-fn update(original: &str, name: &str, add: Option<(&ConnectionConfig, &str)>) -> Result<String> {
+pub(super) enum Edit<'a> {
+  Add(&'a ConnectionConfig, &'a str),
+  Remove,
+  SetEnabled(bool),
+}
+
+fn set_enabled(
+  doc: Document<&str>,
+  index: usize,
+  channel: &ConnectionConfig,
+  enabled: bool,
+) -> Result<String> {
+  let mut doc = doc.into_mut();
+  let entry = if doc
+    .get("hosts")
+    .and_then(|h| h.get(&channel.hostname))
+    .and_then(|g| g.get(&channel.name))
+    .is_some()
+  {
+    doc
+      .get_mut("hosts")
+      .and_then(Item::as_table_mut)
+      .and_then(|t| t.get_mut(&channel.hostname))
+      .and_then(Item::as_table_mut)
+      .and_then(|g| g.get_mut(&channel.name))
+      .and_then(Item::as_table_like_mut)
+  } else {
+    doc
+      .get_mut("channels")
+      .and_then(Item::as_array_of_tables_mut)
+      .and_then(|t| t.get_mut(index))
+      .map(|t| t as &mut dyn toml_edit::TableLike)
+  }
+  .context("Editing requires [[channels]] or [hosts.alias] tables")?;
+  if let Some(old) = entry.get_mut("enabled").and_then(Item::as_value_mut) {
+    let decor = old.decor().clone();
+    *old = enabled.into();
+    *old.decor_mut() = decor;
+  } else {
+    entry.insert("enabled", toml_edit::value(enabled));
+  }
+  let text = doc.to_string();
+  let edited = parse(&text)?;
+  ensure!(
+    edited
+      .channels
+      .iter()
+      .any(|c| c.name == channel.name && c.enabled == enabled),
+    "Channel state was not updated"
+  );
+  if enabled {
+    super::init::validate(&edited)?;
+  }
+  Ok(text)
+}
+
+fn update(original: &str, name: &str, edit: Edit<'_>) -> Result<String> {
   let config = parse(original)?;
   let mut matches = config.channels.iter().enumerate().filter(|(_, c)| {
-    if add.is_some() {
+    if matches!(edit, Edit::Add(..)) {
       c.name.trim() == name.trim()
     } else {
       c.name == name
     }
   });
   let doc = Document::parse(original).map_err(|_| anyhow::anyhow!("Invalid TOML configuration"))?;
-  if let Some((channel, spec)) = add {
+  if let Edit::Add(channel, spec) = edit {
     ensure!(matches.next().is_none(), "Duplicate channel name");
     ensure!(
       doc.get("channels").is_none_or(Item::is_array_of_tables),
@@ -170,6 +240,12 @@ fn update(original: &str, name: &str, add: Option<(&ConnectionConfig, &str)>) ->
       matches.next().is_none(),
       "Expected one exact, unique channel name"
     );
+    if let Edit::SetEnabled(enabled) = edit {
+      if selected.enabled == enabled {
+        return Ok(original.into());
+      }
+      return set_enabled(doc, index, selected, enabled);
+    }
     let mut lines = Vec::new();
     if let Some(group) = doc
       .get("hosts")
@@ -222,7 +298,7 @@ fn update(original: &str, name: &str, add: Option<(&ConnectionConfig, &str)>) ->
   }
 }
 
-pub(super) fn edit(path: &Path, name: &str, add: Option<(&ConnectionConfig, &str)>) -> Result<()> {
+pub(super) fn edit(path: &Path, name: &str, edit: Edit<'_>) -> Result<()> {
   let meta = fs::symlink_metadata(path).context("Open existing configuration")?;
   ensure!(
     meta.is_file() && !meta.permissions().readonly(),
@@ -240,7 +316,11 @@ pub(super) fn edit(path: &Path, name: &str, add: Option<(&ConnectionConfig, &str
   file.try_lock().context("Configuration is busy")?;
   let mut original = String::new();
   file.read_to_string(&mut original)?;
-  let text = update(&original, name, add)?;
+  let text = update(&original, name, edit)?;
+  if text == original {
+    println!("Channel already in the requested state.");
+    return Ok(());
+  }
   let mut temp = tempfile::NamedTempFile::new_in(path.parent().context("Invalid path")?)?;
   temp.write_all(text.as_bytes())?;
   temp.as_file().sync_all()?;

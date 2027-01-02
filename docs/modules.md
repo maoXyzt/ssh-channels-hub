@@ -49,7 +49,7 @@ Exports the modules used by integration tests and downstream Rust code.
 #### `cli.rs`
 
 Defines global options and the `start`, `stop`, `restart`, `status`, `validate`,
-`init`, `list`, `add`, `remove`, `generate`, `hosts`, `wait`, `port`, `doctor`, `completions` and `test` subcommands with `clap`.
+`init`, `list`, `add`, `remove`, `enable`, `disable`, `config expand`, `generate`, `hosts`, `wait`, `port`, `doctor`, `completions` and `test` subcommands with `clap`.
 
 #### `app/doctor.rs`
 
@@ -218,7 +218,7 @@ src/
 #### `cli.rs`
 
 使用 `clap` 定义全局选项以及 `start`、`stop`、`restart`、`status`、`validate`、
-`init`、`list`、`add`、`remove`、`generate`、`hosts`、`wait`、`port`、`doctor`、`completions` 和 `test` 子命令。
+`init`、`list`、`add`、`remove`、`enable`、`disable`、`config expand`、`generate`、`hosts`、`wait`、`port`、`doctor`、`completions` 和 `test` 子命令。
 
 #### `app/doctor.rs`
 

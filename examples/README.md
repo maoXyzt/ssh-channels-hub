@@ -4,7 +4,7 @@
 
 **Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes verification commands and, where available, an OpenSSH equivalent.
 
-These examples use `schub` from v0.12.0. Before release build from source and put `target/release` on PATH. Inspect any example offline with `schub -c FILE list`.
+The short command `schub` requires v0.12.0 or newer. Grouping and toggling require v0.13.0. Before that release, build from source to try them. Inspect any example offline with `schub -c FILE list`.
 
 ## 1. Choose a configuration
 
@@ -22,6 +22,18 @@ These examples use `schub` from v0.12.0. Before release build from source and pu
 | Share a tunnel with trusted devices | [lan-sharing.toml](lan-sharing.toml) | LAN device |
 | Manage three tunnels across two servers | [multiple-channels.toml](multiple-channels.toml) | Local and server |
 | Tune retry delays | [reconnection.toml](reconnection.toml) | Local |
+
+### Grouping and toggling
+
+Copy [grouped.toml](grouped.toml) to `project.toml`. Only the database channel starts by default. Start the local test site on port 3000 before enabling the preview.
+
+```sh
+schub -c project.toml list --all
+schub -c project.toml enable preview
+schub -c project.toml validate
+schub -c project.toml config expand
+schub -c project.toml disable preview
+```
 
 ## 2. Run your first tunnel
 
