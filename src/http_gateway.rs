@@ -1,4 +1,5 @@
 mod upstream;
+use crate::config::GatewayTimeouts;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::body::{Body, Incoming};
@@ -25,7 +26,7 @@ pub(crate) const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
 type Connector = HttpsConnector<HttpConnector<upstream::Resolver>>;
-type GatewayClient = Client<Connector, GatewayBody>;
+type GatewayClient = Client<upstream::TimedConnector, GatewayBody>;
 
 fn native_connector() -> Result<Connector, String> {
   Ok(
@@ -60,9 +61,14 @@ impl SessionGateways {
       .clone()
   }
 
-  pub(crate) async fn gateway(&self, host: &str, port: u16) -> Result<HttpGateway, String> {
+  pub(crate) async fn gateway(
+    &self,
+    host: &str,
+    port: u16,
+    timeouts: GatewayTimeouts,
+  ) -> Result<HttpGateway, String> {
     let connector = self.connector(native_connector).await?;
-    HttpGateway::with_connector(host, port, Scheme::HTTPS, connector)
+    HttpGateway::with_connector(host, port, Scheme::HTTPS, connector, timeouts)
   }
 }
 
@@ -73,12 +79,19 @@ pub struct HttpGateway {
   host_header: HeaderValue,
   upstream_label: String,
   client: GatewayClient,
+  header_timeout: Duration,
 }
 
 impl HttpGateway {
   #[allow(dead_code)] // Public library API, unused by the CLI.
   pub fn new(host: &str, port: u16) -> Result<Self, String> {
-    Self::with_connector(host, port, Scheme::HTTPS, native_connector()?)
+    Self::with_connector(
+      host,
+      port,
+      Scheme::HTTPS,
+      native_connector()?,
+      Default::default(),
+    )
   }
 
   fn with_connector(
@@ -86,6 +99,7 @@ impl HttpGateway {
     port: u16,
     scheme: Scheme,
     connector: Connector,
+    timeouts: GatewayTimeouts,
   ) -> Result<Self, String> {
     let authority_text = if host.contains(':') {
       format!("[{host}]:{port}")
@@ -108,12 +122,22 @@ impl HttpGateway {
     };
     let host_header = HeaderValue::from_str(&host_value)
       .map_err(|error| format!("Invalid HTTP gateway Host header: {error}"))?;
-    let client = upstream_client_builder().build(connector);
+    let client = upstream_client_builder().build(upstream::TimedConnector {
+      inner: connector,
+      timeout: timeouts
+        .connect_secs
+        .map(|secs| Duration::from_secs(secs.get().into())),
+    });
+    let header_timeout = timeouts
+      .response_header_secs
+      .map(|secs| Duration::from_secs(secs.get().into()))
+      .unwrap_or(UPSTREAM_HEADER_TIMEOUT);
     Ok(Self {
       scheme,
       authority,
       host_header,
       upstream_label: authority_text,
+      header_timeout,
       client,
     })
   }
@@ -204,7 +228,7 @@ impl HttpGateway {
     let (parts, body) = request.into_parts();
     let request = Request::from_parts(parts, incoming_body(body));
 
-    match tokio::time::timeout(UPSTREAM_HEADER_TIMEOUT, self.client.request(request)).await {
+    match tokio::time::timeout(self.header_timeout, self.client.request(request)).await {
       Ok(Ok(response)) if !supported_response_encoding(is_head, &response) => Ok(text_response(
         StatusCode::BAD_GATEWAY,
         "Unsupported upstream transfer encoding\n",
@@ -253,10 +277,24 @@ impl HttpGateway {
         Ok(Response::from_parts(parts, incoming_body(body)))
       }
       Ok(Err(error)) => {
+        let failure = Failure::classify(&error);
+        if let Failure::ConnectTimeout(timeout_secs) = failure {
+          warn!(
+            channel = %channel_name,
+            upstream = %self.upstream_label,
+            failure = %failure,
+            timeout_secs,
+            "HTTP gateway upstream connection timed out"
+          );
+          return Ok(text_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            "HTTP gateway upstream connection timed out\n",
+          ));
+        }
         warn!(
           channel = %channel_name,
           upstream = %self.upstream_label,
-          failure = %Failure::classify(&error),
+          failure = %failure,
           error = %error,
           "HTTP gateway upstream request failed"
         );
@@ -270,7 +308,7 @@ impl HttpGateway {
           channel = %channel_name,
           upstream = %self.upstream_label,
           failure = %Failure::ResponseTimeout,
-          timeout_secs = UPSTREAM_HEADER_TIMEOUT.as_secs(),
+          timeout_secs = self.header_timeout.as_secs(),
           "HTTP gateway upstream response headers timed out"
         );
         Ok(text_response(
@@ -429,7 +467,7 @@ mod tests {
   }
 
   fn test_gateway(host: &str, port: u16, scheme: Scheme) -> HttpGateway {
-    HttpGateway::with_connector(host, port, scheme, test_connector()).unwrap()
+    HttpGateway::with_connector(host, port, scheme, test_connector(), Default::default()).unwrap()
   }
 
   #[tokio::test]
@@ -447,8 +485,14 @@ mod tests {
       .connector(|| panic!("unexpected second load"))
       .await
       .unwrap();
-    let first = session.gateway("first.invalid", 443).await.unwrap();
-    let second = session.gateway("second.invalid", 8443).await.unwrap();
+    let first = session
+      .gateway("first.invalid", 443, Default::default())
+      .await
+      .unwrap();
+    let second = session
+      .gateway("second.invalid", 8443, Default::default())
+      .await
+      .unwrap();
     assert_eq!(first.host_header, "first.invalid");
     assert_eq!(second.host_header, "second.invalid:8443");
   }
@@ -472,7 +516,12 @@ mod tests {
     let next = SessionGateways::default();
     next.connector(|| Ok(test_connector())).await.unwrap();
     release.send(()).unwrap();
-    assert!(next.gateway("localhost", 443).await.is_ok());
+    assert!(
+      next
+        .gateway("localhost", 443, Default::default())
+        .await
+        .is_ok()
+    );
   }
 
   #[tokio::test]
@@ -485,16 +534,28 @@ mod tests {
         .is_err()
     );
     assert_eq!(
-      session.gateway("localhost", 443).await.err().unwrap(),
+      session
+        .gateway("localhost", 443, Default::default())
+        .await
+        .err()
+        .unwrap(),
       "missing roots"
     );
     let next = SessionGateways::default();
     next.connector(|| Ok(test_connector())).await.unwrap();
-    assert!(next.gateway("localhost", 443).await.is_ok());
+    assert!(
+      next
+        .gateway("localhost", 443, Default::default())
+        .await
+        .is_ok()
+    );
   }
 
   async fn connect_gateway(port: u16) -> (TestClient, JoinHandle<()>, JoinHandle<()>) {
-    let gateway = test_gateway("127.0.0.1", port, Scheme::HTTP);
+    connect_to(test_gateway("127.0.0.1", port, Scheme::HTTP)).await
+  }
+
+  async fn connect_to(gateway: HttpGateway) -> (TestClient, JoinHandle<()>, JoinHandle<()>) {
     let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
     let gateway_task = tokio::spawn(async move {
       let _ = gateway
@@ -741,6 +802,36 @@ mod tests {
       .with_writer(log.as_file().try_clone().unwrap())
       .finish();
     (log, tracing::subscriber::set_default(subscriber))
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn each_gateway_applies_the_earlier_deadline_during_tls_setup() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let session = SessionGateways::default();
+    session.connector(|| Ok(test_connector())).await.unwrap();
+    for (connect, headers, expected) in [(2, 10, "connection"), (10, 3, "response headers")] {
+      let timeouts = GatewayTimeouts {
+        connect_secs: std::num::NonZeroU32::new(connect),
+        response_header_secs: std::num::NonZeroU32::new(headers),
+      };
+      let gateway = session
+        .gateway("127.0.0.1", listener.local_addr().unwrap().port(), timeouts)
+        .await
+        .unwrap();
+      let (mut client, task, connection) = connect_to(gateway).await;
+      let start = tokio::time::Instant::now();
+      let response = client
+        .send_request(Request::new(Full::new(Bytes::new())))
+        .await
+        .unwrap();
+      assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+      let body = response.into_body().collect().await.unwrap().to_bytes();
+      assert!(std::str::from_utf8(&body).unwrap().contains(expected));
+      let limit = Duration::from_secs(connect.min(headers).into());
+      assert!(start.elapsed() >= limit && start.elapsed() < limit + Duration::from_secs(1));
+      task.abort();
+      connection.abort();
+    }
   }
 
   #[tokio::test(start_paused = true)]

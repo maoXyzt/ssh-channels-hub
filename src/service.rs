@@ -579,6 +579,7 @@ mod tests {
 
   fn channel(name: &str, host: &str, key: &str, local_port: u16) -> ChannelConfig {
     ChannelConfig {
+      gateway_timeouts: Default::default(),
       name: name.into(),
       hostname: "server".into(),
       host: host.into(),

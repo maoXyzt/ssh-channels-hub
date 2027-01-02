@@ -161,6 +161,14 @@ Explicit `http://` endpoints are rejected.
 URL paths, queries and fragments in `local` are ignored; each client's request
 path and query are forwarded without adding a prefix.
 
+**Gateway deadlines.** Set `gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }`
+inside a single HTTP gateway channel. Both keys are optional positive integers in seconds.
+`connect_secs` covers DNS, TCP and TLS for a new connection only. By default there
+is no additional connection deadline. `response_header_secs` defaults to 300 and
+covers the entire request through response headers, including connection and upload.
+The first deadline to expire returns 504. Neither limits the response body or
+an upgraded WebSocket. Other modes reject this table.
+
 **Request and response handling.** The gateway streams bodies and preserves
 ordinary headers, including authorization headers, while removing hop-by-hop
 headers and setting the upstream Host. WebSocket upgrades switch to a
@@ -720,6 +728,12 @@ daemon 不终止 TLS，也不改写 Host、SNI 或请求路径；远端客户端
 纯端口 `local = "8443"` 表示通过 TLS 连接 `127.0.0.1:8443`，
 证书必须受信任且对该 IP 有效。显式的 `http://` endpoint 会被拒绝。`local` URL 中的 path、query、fragment
 被忽略；客户端请求的路径和查询参数原样转发，不添加路径前缀。
+
+**网关超时。** 在单条 HTTP 网关通道中设置 `gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }`。
+两项都可省略，值为正整数秒。`connect_secs` 仅限制新连接的 DNS、TCP 和 TLS 阶段，
+默认不额外限制建连时间。`response_header_secs` 默认 300 秒，从请求开始计至收到响应头，
+包括建连和上传。先到期的时限触发 504。响应体传输和已升级的 WebSocket 不受限制。
+其他模式不接受该配置表。
 
 **请求与响应。** Gateway 流式转发 body，保留认证等普通 header，移除 hop-by-hop
 header，并设置上游 Host。WebSocket 升级仅接受 HTTP/1.1，升级后进行双向字节转发。

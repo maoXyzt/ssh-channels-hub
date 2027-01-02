@@ -163,6 +163,7 @@ TCP 模式端到端承载 HTTPS/WSS；gateway 模式接收 HTTP/WS，并使用 H
 Gateway 必须监听 loopback，SSH 服务器须使用 `GatewayPorts no` 或
 `clientspecified`。客户端到 loopback 监听的连接是明文，服务器与 daemon 之间由 SSH 加密。
 
+每条网关通道可选配 `gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }`，分别限制新建连接和等待响应头的总时间。
 HTTP 网关告警会标明失败类别，详见[上游故障排查](docs/troubleshooting.md#502-http-gateway-upstream-request-failed-1)。
 
 完整操作见[使用示例](docs/HowToUse.md#访问固定的-httpswss-服务)，

@@ -168,6 +168,7 @@ Gateway listeners must be loopback, and the SSH server must use
 `GatewayPorts no` or `clientspecified`. The client-to-loopback leg is plaintext;
 SSH encrypts traffic between the server and daemon.
 
+Optional per-channel `gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }` limits new connections and the total wait for headers.
 HTTP gateway warnings include a failure category. See [upstream diagnostics](docs/troubleshooting.md#502-http-gateway-upstream-request-failed).
 
 See the [step-by-step examples](docs/HowToUse.md#access-a-fixed-httpswss-service)

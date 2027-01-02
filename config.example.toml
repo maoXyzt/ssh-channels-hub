@@ -98,6 +98,7 @@ remote    = "127.0.0.1:80"
 # remote    = "5443"
 # local     = "https://api.internal.example"  # or "api.internal.example:443"
 # mode      = "http-gateway"
+# gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }
 #
 # On the SSH server:
 # curl --noproxy '*' http://127.0.0.1:5443/v1
