@@ -102,6 +102,8 @@ WebSocket bytes bidirectionally after a successful upgrade.
 
 ### 5. Concurrency and state
 
+Per-channel atomic counters track bytes read from and written to SSH streams, including proxy negotiation and HTTP headers. SSH framing and encryption overhead are excluded. The runtime keeps a bounded history of eight distinct consecutive health transitions, without error payloads. Both counters and history outlive individual SSH sessions.
+
 Each terminal session probes SSH RTT after setup and 30 seconds after the previous probe completes. A five-second timeout clears the sample without triggering recovery. Only one ping can be outstanding. Relay guards count live forwards only. The key exchange callback records algorithm names and ignores the secret.
 
 - Each SSH route group runs in its own Tokio task.
@@ -251,6 +253,8 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 HTTP/1.1 请求，并在成功升级后双向转发 WebSocket 字节。
 
 ### 5. 并发与状态
+
+各通道通过原子计数器统计 SSH 通道流的读写字节，包含代理协商和 HTTP 头，排除 SSH 帧和加密开销。每条通道保留最近八次状态变化，相邻相同状态去重，不保存错误内容。重建 SSH 会话时保留统计和事件。
 
 目标 SSH 会话就绪后探测一次往返延迟，每次响应后间隔 30 秒再次探测，同时最多保留一个请求。等待 5 秒仍无响应时清空样本，不触发重连。计数只包含正在转发的连接。密钥交换回调只记录算法名称，忽略共享密钥。
 

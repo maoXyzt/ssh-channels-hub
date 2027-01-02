@@ -168,6 +168,8 @@ Gateway 必须监听 loopback，SSH 服务器须使用 `GatewayPorts no` 或
 
 ### Web 状态页
 
+每条通道独立统计发往 SSH 和从 SSH 收到的字节数，保留最近八次状态变化。重连后继续累计，重启服务时清零。`status --json` 的 `channels[].activity.events` 包含时间戳。
+
 `status` 和 Web 页面显示共享会话的活跃转发连接数、SSH 往返延迟、协商算法和最近一次断线原因。共用会话的各通道显示同一组数据，不应累加。延迟显示为横线表示暂无样本。认证失败时会区分凭证被拒绝和需要额外认证，并列出服务器提供的后续认证方式。
 
 Web 状态页默认开启，启动时会打印 loopback URL。页面展示 channel 端点、健康

@@ -2,7 +2,9 @@ mod jump_stream;
 mod local;
 mod metrics;
 mod retry;
+mod traffic;
 use metrics::Metrics;
+use traffic::Traffic;
 
 use crate::config::{
   AuthConfig, ChannelConfig, ChannelMode, ChannelTypeParams, Direction, Endpoint, JumpHopConfig,
@@ -10,7 +12,7 @@ use crate::config::{
 };
 use crate::error::{AppError, Result};
 use crate::http_gateway::HttpGateway;
-use crate::service::{ChannelHealth, ChannelStatus};
+use crate::service::{ChannelActivity, ChannelEvent, ChannelHealth, ChannelStatus};
 use crate::ssh_config;
 use jump_stream::JumpStream;
 use retry::{EXHAUSTED_RETRY_MAX_DELAY, exhausted_retry_backoff, jittered_retry_delay};
@@ -225,6 +227,7 @@ enum ReverseTarget {
 
 #[derive(Clone)]
 struct ReverseDestination {
+  traffic: Traffic,
   channel_name: String,
   target: ReverseTarget,
 }
@@ -248,7 +251,7 @@ impl ReverseDestination {
     match self.target.clone() {
       ReverseTarget::Fixed(_) => match self.connect().await {
         Ok(mut stream) => {
-          let mut channel_stream = channel.into_stream();
+          let mut channel_stream = self.traffic.track(channel.into_stream());
           if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut channel_stream).await
           {
             debug!(channel = %self.channel_name, error = ?error, "Reverse relay ended");
@@ -269,7 +272,9 @@ impl ReverseDestination {
         let mut channel = channel;
         let relay = async {
           let writer = channel.make_writer();
-          let mut incoming = tokio::io::join(channel.make_reader(), writer);
+          let mut incoming = self
+            .traffic
+            .track(tokio::io::join(channel.make_reader(), writer));
           crate::proxy::serve(&mut incoming, mode).await
         };
         if let Err(error) = relay.await {
@@ -281,7 +286,10 @@ impl ReverseDestination {
       }
       ReverseTarget::HttpGateway(gateway) => {
         if let Err(error) = gateway
-          .serve_connection(channel.into_stream(), self.channel_name.clone())
+          .serve_connection(
+            self.traffic.track(channel.into_stream()),
+            self.channel_name.clone(),
+          )
           .await
         {
           debug!(channel = %self.channel_name, error = ?error, "HTTP gateway connection ended");
@@ -806,7 +814,14 @@ impl SshManager {
             ..
           }
       ) {
-        match register_reverse(&mut session, config, has_ever_connected).await {
+        match register_reverse(
+          &mut session,
+          config,
+          has_ever_connected,
+          channel_traffic(channel_health),
+        )
+        .await
+        {
           Ok(route) => pending.push((route, channel_health)),
           Err(error) if !error.is_retryable() => {
             error!(channel = %config.name, error = ?error, "Remote forward disabled");
@@ -852,12 +867,16 @@ impl SshManager {
             let metrics = metrics.clone();
             let slots = slots.clone();
             let session = session.clone();
-            let name = config.name.clone();
+            let route = DirectRoute {
+              name: config.name.clone(),
+              dest,
+              traffic: channel_traffic(channel_health),
+            };
             let cancel = cancel.clone();
             channel_tasks.spawn(async move {
               (
                 index,
-                run_direct_listener(session, name, dest, cancel, listener, slots, metrics).await,
+                run_direct_listener(session, route, cancel, listener, slots, metrics).await,
               )
             });
           }
@@ -952,21 +971,52 @@ impl SshManager {
 struct ChannelRuntime {
   health: ChannelHealth,
   listener: Option<Endpoint>,
+  traffic: Traffic,
+  events: std::collections::VecDeque<ChannelEvent>,
 }
+
+impl ChannelRuntime {
+  fn transition(&mut self, health: ChannelHealth, listener: Option<Endpoint>) {
+    const HISTORY: usize = 8;
+    if std::mem::discriminant(&self.health) != std::mem::discriminant(&health) {
+      if self.events.len() == HISTORY {
+        self.events.pop_front();
+      }
+      self.events.push_back(ChannelEvent {
+        unix_secs: std::time::SystemTime::now()
+          .duration_since(std::time::UNIX_EPOCH)
+          .unwrap_or_default()
+          .as_secs(),
+        health: health.label().into(),
+      });
+    }
+    self.health = health;
+    self.listener = listener;
+  }
+}
+
 type ChannelCell = Arc<StdMutex<ChannelRuntime>>;
 
+fn channel_traffic(cell: &ChannelCell) -> Traffic {
+  cell
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .traffic
+    .clone()
+}
+
 fn publish_listener(cell: &ChannelCell, listener: Endpoint) {
-  *cell.lock().unwrap_or_else(|e| e.into_inner()) = ChannelRuntime {
-    health: ChannelHealth::Connected,
-    listener: Some(listener),
-  };
+  cell
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .transition(ChannelHealth::Connected, Some(listener));
 }
 
 fn set_health(cell: &ChannelCell, next: ChannelHealth) {
-  *cell.lock().unwrap_or_else(|e| e.into_inner()) = ChannelRuntime {
-    health: next,
-    listener: None,
-  };
+  cell
+    .lock()
+    .unwrap_or_else(|e| e.into_inner())
+    .transition(next, None);
 }
 
 fn set_all_health(cells: &[ChannelCell], next: ChannelHealth) {
@@ -978,12 +1028,12 @@ fn set_all_health(cells: &[ChannelCell], next: ChannelHealth) {
 fn set_failed_unless_already(cell: &ChannelCell, error: &str) {
   let mut state = cell.lock().unwrap_or_else(|e| e.into_inner());
   if !matches!(state.health, ChannelHealth::Failed { .. }) {
-    *state = ChannelRuntime {
-      health: ChannelHealth::Failed {
+    state.transition(
+      ChannelHealth::Failed {
         error: error.to_owned(),
       },
-      listener: None,
-    };
+      None,
+    );
   }
 }
 
@@ -1025,9 +1075,19 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
       format!("{}:{}", remote_bind_host, remote_bind_port),
     ),
   };
-  let ChannelRuntime { health, listener } =
-    health.lock().unwrap_or_else(|e| e.into_inner()).clone();
+  let ChannelRuntime {
+    health,
+    listener,
+    traffic,
+    events,
+  } = health.lock().unwrap_or_else(|e| e.into_inner()).clone();
+  let (sent_bytes, received_bytes) = traffic.counts();
   ChannelStatus {
+    activity: ChannelActivity {
+      sent_bytes,
+      received_bytes,
+      events: events.into(),
+    },
     listener,
     session: None,
     name: config.name.clone(),
@@ -1059,6 +1119,7 @@ async fn register_reverse(
   session: &mut client::Handle<ClientHandler>,
   config: &ChannelConfig,
   has_ever_connected: &AtomicBool,
+  traffic: Traffic,
 ) -> Result<RegisteredRoute> {
   let (remote, target) = match &config.params {
     ChannelTypeParams::Stream {
@@ -1139,6 +1200,7 @@ async fn register_reverse(
     bind,
     bound,
     destination: ReverseDestination {
+      traffic,
       channel_name: config.name.clone(),
       target,
     },
@@ -1658,10 +1720,16 @@ fn direct_endpoints(params: &ChannelTypeParams) -> Option<(Endpoint, Endpoint)> 
   }
 }
 
-async fn run_direct_listener(
-  session: Arc<client::Handle<ClientHandler>>,
+#[derive(Clone)]
+struct DirectRoute {
   name: String,
   dest: Endpoint,
+  traffic: Traffic,
+}
+
+async fn run_direct_listener(
+  session: Arc<client::Handle<ClientHandler>>,
+  route: DirectRoute,
   cancel: CancellationToken,
   listener: local::Listener,
   slots: Arc<Semaphore>,
@@ -1686,22 +1754,21 @@ async fn run_direct_listener(
         let (stream, peer) = match accepted {
           Ok(pair) => pair,
           Err(error) => {
-            warn!(channel = %name, %error, "Accept failed");
+            warn!(channel = %route.name, %error, "Accept failed");
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
           }
         };
         let Ok(slot) = slots.clone().try_acquire_owned() else {
-          warn!(channel = %name, %peer, "SSH session relay limit reached");
+          warn!(channel = %route.name, %peer, "SSH session relay limit reached");
           continue;
         };
         let session = session.clone();
         let metrics = metrics.clone();
-        let name = name.clone();
-        let dest = dest.clone();
+        let route = route.clone();
         relays.spawn(async move {
           let _slot = slot;
-          relay_direct(&session, stream, &name, &dest, &metrics).await
+          relay_direct(&session, stream, &route, &metrics).await
         });
       }
     }
@@ -1711,10 +1778,14 @@ async fn run_direct_listener(
 async fn relay_direct(
   session: &client::Handle<ClientHandler>,
   mut stream: local::LocalStream,
-  name: &str,
-  dest: &Endpoint,
+  route: &DirectRoute,
   metrics: &Metrics,
 ) -> Result<()> {
+  let DirectRoute {
+    name,
+    dest,
+    traffic,
+  } = route;
   let open = async {
     match dest.unix_path() {
       Some(path) => session.channel_open_direct_streamlocal(path).await,
@@ -1759,7 +1830,7 @@ async fn relay_direct(
   let _active = metrics.active_relay();
   {
     let writer = channel.make_writer();
-    let mut tunnel = tokio::io::join(channel.make_reader(), writer);
+    let mut tunnel = traffic.track(tokio::io::join(channel.make_reader(), writer));
     if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut tunnel).await {
       debug!(channel = name, %error, "Direct relay ended");
     }
@@ -1787,6 +1858,7 @@ mod tests {
     });
 
     let destination = ReverseDestination {
+      traffic: Traffic::default(),
       channel_name: "internal-api".into(),
       target: ReverseTarget::Fixed(Endpoint::tcp("localhost", local_port)),
     };
@@ -1796,6 +1868,39 @@ mod tests {
     stream.read_exact(&mut response).await.unwrap();
     assert_eq!(&response, b"pong");
     server.await.unwrap();
+  }
+
+  #[test]
+  fn history_keeps_eight_transitions_without_error_payloads() {
+    let cell = ChannelCell::default();
+    for attempt in 1..=10 {
+      set_health(&cell, ChannelHealth::Connecting { attempt });
+      set_health(&cell, ChannelHealth::Connecting { attempt });
+      set_health(
+        &cell,
+        ChannelHealth::Reconnecting {
+          attempt,
+          last_error: "sensitive".into(),
+        },
+      );
+    }
+    let state = cell.lock().unwrap();
+    assert_eq!(state.events.len(), 8);
+    for (i, event) in state.events.iter().enumerate() {
+      assert_eq!(
+        event.health,
+        if i % 2 == 0 {
+          "Connecting"
+        } else {
+          "Reconnecting"
+        }
+      );
+    }
+    assert!(
+      !serde_json::to_string(&state.events)
+        .unwrap()
+        .contains("sensitive")
+    );
   }
 
   #[test]
@@ -1833,6 +1938,7 @@ mod tests {
               bind: ReverseBind::Tcp(port.into()),
               bound: Endpoint::tcp(host, port),
               destination: ReverseDestination {
+                traffic: Traffic::default(),
                 channel_name: i.to_string(),
                 target: ReverseTarget::Fixed(Endpoint::tcp("localhost", 80)),
               },
@@ -1852,6 +1958,7 @@ mod tests {
   #[test]
   fn reverse_destination_brackets_ipv6_local_address() {
     let destination = ReverseDestination {
+      traffic: Traffic::default(),
       channel_name: "internal-api".into(),
       target: ReverseTarget::Fixed(Endpoint::tcp("::1", 443)),
     };
