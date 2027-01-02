@@ -904,6 +904,26 @@ fn grouped_edits_preserve_comments_and_quoted_keys() {
 }
 
 #[test]
+fn empty_hosts_table_enforces_grouped_names_before_edits() {
+  let dir = setup();
+  let file = dir.path().join("config.toml");
+  let classic = "ssh_config='hosts'\n[[channels]]\nname='db'\nhost='demo'\nL=5432\n[[channels]]\nname='db'\nhost='demo'\nL=5433\nenabled=false\n";
+  fs::write(&file, classic).unwrap();
+  assert!(run(&dir, &["validate"]).status.success());
+  assert!(!run(&dir, &["validate", "--strict"]).status.success());
+  let grouped = format!("{classic}[hosts]\n");
+  fs::write(&file, &grouped).unwrap();
+  for args in [
+    &["validate"][..],
+    &["config", "expand"],
+    &["add", "web", "--host", "demo", "-L", "8080"],
+  ] {
+    assert!(!run(&dir, args).status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), grouped);
+  }
+}
+
+#[test]
 fn groups_reject_duplicate_or_overridden_identity() {
   let dir = setup();
   for input in [

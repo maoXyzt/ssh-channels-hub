@@ -231,7 +231,7 @@ impl TryFrom<RawChannel> for ConnectionConfig {
 pub(super) struct RawApp {
   ssh_config: Option<std::path::PathBuf>,
   channels: Vec<ConnectionConfig>,
-  hosts: indexmap::IndexMap<String, indexmap::IndexMap<String, RawChannel>>,
+  hosts: Option<indexmap::IndexMap<String, indexmap::IndexMap<String, RawChannel>>>,
   auth: std::collections::HashMap<String, super::AuthOverride>,
   reconnection: super::ReconnectionConfig,
   web: super::WebConfig,
@@ -241,7 +241,7 @@ impl TryFrom<RawApp> for super::AppConfig {
   type Error = AppError;
   fn try_from(raw: RawApp) -> Result<Self> {
     let mut channels = raw.channels;
-    if !raw.hosts.is_empty() {
+    if let Some(hosts) = raw.hosts {
       let mut names = std::collections::HashSet::new();
       for c in &channels {
         require(
@@ -249,7 +249,7 @@ impl TryFrom<RawApp> for super::AppConfig {
           "Duplicate channel name in grouped configuration",
         )?;
       }
-      for (host, group) in raw.hosts {
+      for (host, group) in hosts {
         require(!host.trim().is_empty(), "Missing SSH host alias")?;
         for (name, mut entry) in group {
           require(

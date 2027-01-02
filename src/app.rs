@@ -12,6 +12,7 @@ use host_check::{HostSupportReport, HostSupportStatus, analyze_hosts};
 use port_check::test_port_connection;
 use service::{ServiceManager, ServiceState};
 use ssh_config::{default_ssh_config_path, parse_ssh_config};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use std::sync::Arc;
@@ -259,6 +260,7 @@ async fn handle_start(
   if let Some(port) = web_port {
     web_config.port = port;
   }
+  let reserved_ports = configured_listener_ports(&config);
   let service_manager = Arc::new(ServiceManager::new(config));
 
   // Start the service
@@ -293,6 +295,7 @@ async fn handle_start(
 
   // Start IPC listener so "status" command can query this process
   let port = start_ipc_listener(
+    &reserved_ports,
     Arc::clone(&service_manager),
     cancel.clone(),
     instance_suffix(&config_path),
@@ -525,8 +528,39 @@ fn status_to_toml(status: &service::ServiceStatus) -> String {
   toml::to_string(&wire).unwrap_or_default()
 }
 
-/// Bind TCP on 127.0.0.1:0, write port to file, spawn task that accepts connections and responds with current status.
+// Match the stale-metadata guard in checked_live_status without resolving DNS.
+// Disabled definitions can still refer to listeners from a previous configuration.
+fn configured_listener_ports(config: &AppConfig) -> HashSet<u16> {
+  config
+    .channels
+    .iter()
+    .filter_map(|c| c.listener())
+    .filter(|e| e.unix_path().is_none() && e.port != 0)
+    .map(|e| e.port)
+    .collect()
+}
+
+async fn select_ipc_listener(
+  mut listener: TcpListener,
+  reserved: &HashSet<u16>,
+) -> AnyhowResult<TcpListener> {
+  // Keep rejected sockets until selection completes so the OS cannot repeat a port.
+  let mut rejected = Vec::new();
+  while reserved.contains(&listener.local_addr()?.port()) {
+    anyhow::ensure!(
+      rejected.len() < 32,
+      "Could not allocate an IPC port distinct from configured listeners"
+    );
+    rejected.push(listener);
+    listener = TcpListener::bind("127.0.0.1:0")
+      .await
+      .context("Retry IPC listener bind")?;
+  }
+  Ok(listener)
+}
+
 async fn start_ipc_listener(
+  reserved: &HashSet<u16>,
   service_manager: Arc<ServiceManager>,
   cancel: CancellationToken,
   suffix: String,
@@ -534,6 +568,7 @@ async fn start_ipc_listener(
   let listener = TcpListener::bind("127.0.0.1:0")
     .await
     .context("Bind IPC listener")?;
+  let listener = select_ipc_listener(listener, reserved).await?;
   let port = listener
     .local_addr()
     .context("Get IPC listener port")?
@@ -1489,6 +1524,26 @@ mod tests {
   use super::*;
   use crate::config::Direction;
   use crate::service::{ChannelHealth, ChannelStatus, ServiceState, ServiceStatus};
+
+  #[tokio::test]
+  async fn ipc_reselects_a_port_reserved_by_a_disabled_listener() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = first.local_addr().unwrap().port();
+    let config: AppConfig = toml::from_str(&format!(
+      r#"
+      [hosts.demo]
+      inactive = {{ L = {port}, enabled = false }}
+      dynamic = {{ L = "auto:5432" }}
+      remote = {{ R = 80 }}
+      active = {{ L = 443 }}
+    "#
+    ))
+    .unwrap();
+    let reserved = configured_listener_ports(&config);
+    assert_eq!(reserved, HashSet::from([port, 443]));
+    let selected = select_ipc_listener(first, &reserved).await.unwrap();
+    assert!(!reserved.contains(&selected.local_addr().unwrap().port()));
+  }
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
     ChannelStatus {
