@@ -510,9 +510,12 @@ impl ClientHandler {
           reply.reject(ChannelOpenFailure::ResourceShortage).await;
           return;
         };
+        // The exit may disappear with a queued or never-polled request.
+        // Give it close-on-drop ownership before confirming on the entry.
+        let stream = channel.into_stream();
         reply.accept().await;
         queue.send(ExitRequest {
-          channel,
+          stream,
           entry_cancel: cancel,
           _entry_slot: entry_slot,
           _exit_slot: permit,
@@ -1086,7 +1089,7 @@ impl LiveExit {
 }
 
 struct ExitRequest {
-  channel: russh::Channel<client::Msg>,
+  stream: russh::ChannelStream<client::Msg>,
   route: DirectRoute,
   entry_cancel: CancellationToken,
   _entry_slot: tokio::sync::OwnedSemaphorePermit,
@@ -1100,11 +1103,17 @@ impl ExitRequest {
     session: Arc<client::Handle<ClientHandler>>,
     metrics: Metrics,
   ) -> Result<()> {
-    let stream = self.channel.into_stream();
     if self.entry_cancel.is_cancelled() {
       return Ok(());
     }
-    relay_direct(&session, stream, &self.route, &metrics, &self.entry_cancel).await
+    relay_direct(
+      &session,
+      self.stream,
+      &self.route,
+      &metrics,
+      &self.entry_cancel,
+    )
+    .await
   }
 }
 

@@ -158,6 +158,7 @@ shared={L="auto:81"}
         first
       } else {
         let socket = exit.accept().await.unwrap().0;
+        while incoming.try_recv().is_ok() {}
         let status = cli(home, &["status", "--json", "--require-all"]).await;
         assert!(!status.status.success());
         assert!(!cli(home, &["port", "db"]).await.status.success());
@@ -198,12 +199,15 @@ shared={L="auto:81"}
       b.read_exact(&mut reply).await.unwrap();
       assert_eq!(&reply, b"reply");
       if round == 0 {
+        // C can disappear after B accepts but before the next open completes.
+        let mut pending = open().await.unwrap().into_stream();
         session
           .handle()
           .disconnect(russh::Disconnect::ByApplication, "test".into(), "en".into())
           .await
           .unwrap();
         assert_eq!(b.read(&mut [0; 1]).await.unwrap(), 0);
+        assert_eq!(pending.read(&mut [0; 1]).await.unwrap(), 0);
       } else {
         assert!(
           db["activity"]["events"]
