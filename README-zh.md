@@ -1,6 +1,6 @@
 # SSH Channels Hub
 
-> [English](./README.md) | 中文
+> [English](./README.md) | 中文 | [更新日志](./CHANGELOG.md)
 
 声明式 SSH 隧道工具，自带自动重连。
 把所有端口转发一次性写进 TOML，启动一个服务，所有隧道一起上线——链路断开后会自动重连。

@@ -1,6 +1,6 @@
 # SSH Channels Hub
 
-> English | [中文](./README-zh.md)
+> English | [中文](./README-zh.md) | [Changelog](./CHANGELOG.md)
 
 Declarative SSH tunnels with auto-reconnect. Define your port forwards once in
 TOML, start one service, and they all come up — reconnecting automatically when
