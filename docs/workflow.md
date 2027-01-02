@@ -71,6 +71,12 @@ preflight checks without starting listeners. It checks reverse Unix path conflic
 
 Failed `validate`, `test` and `doctor` reports include `advice` (`code`, `field`, `hint`) and `help_url` in JSON. Failed `doctor` checks and status snapshot errors also include `advice`. Match `code` in scripts. Human hints may change.
 
+#### `init`
+
+Run `schub init -c project.toml` to select SSH aliases, name channels and choose local forwarding, reverse forwarding, an HTTP gateway or remote SOCKS5. Enter a port for loopback or `host:port`. Use `0` for an assigned listener port. Local TCP probes are snapshots. Remote binds are checked at startup. The wizard limits unauthenticated SOCKS5 to loopback. Check the server’s `GatewayPorts` policy too. Add more channels before saving. EOF before confirmation cancels creation. Existing files are never replaced.
+
+Use `--ssh-config FILE` for a custom SSH file. The wizard saves its absolute path. It checks routing without attempting a login. If a target lacks `IdentityFile`, configure credentials manually before starting. Otherwise startup is optional and defaults to no.
+
 #### `doctor`
 
 Run `ssh-channels-hub doctor -c config.toml` before starting or while the service is running.
@@ -261,6 +267,12 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 监听器的情况下检查跳板密钥文件和 `known_hosts`。路由分组时检查反向 Unix 路径冲突。`validate --strict` 将警告视为错误。
 
 `validate`、`test` 和 `doctor` 的失败 JSON 报告附带 `advice`（`code`、`field`、`hint`）和 `help_url`。`doctor` 的失败检查项和 `status` 的错误快照也会附带 `advice`。脚本请匹配 `code`，提示文案可能调整。
+
+#### `init`
+
+运行 `schub init -c project.toml`，选择 SSH 别名、通道名和本地转发、反向转发、HTTP 网关或远端 SOCKS5。单独输入端口表示回环地址，也可输入 `host:port`。监听端口 `0` 表示动态分配。本地 TCP 检查只反映当时的占用情况，远端监听在启动后验证。向导将无认证的 SOCKS5 限制为回环监听，还需核对服务器的 `GatewayPorts` 策略。可连续添加多条通道，确认前输入结束会取消创建，不覆盖已有文件。
+
+`--ssh-config FILE` 会记录自定义 SSH 配置的绝对路径。向导检查路由，不尝试登录。目标缺少 `IdentityFile` 时需手动补充认证信息，否则可选择立即启动，默认不启动。
 
 #### `doctor`
 

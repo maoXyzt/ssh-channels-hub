@@ -106,7 +106,7 @@ impl Endpoint {
     }
   }
 
-  fn parse(s: &str) -> Result<Self> {
+  pub(crate) fn parse(s: &str) -> Result<Self> {
     let trimmed = s.trim();
     if trimmed.is_empty() {
       return Err(AppError::Config(
@@ -1005,7 +1005,7 @@ impl AppConfig {
   }
 }
 
-fn listen_hosts_conflict(left: &str, right: &str) -> bool {
+pub(crate) fn listen_hosts_conflict(left: &str, right: &str) -> bool {
   match (left.parse::<IpAddr>(), right.parse::<IpAddr>()) {
     (Ok(IpAddr::V4(left)), Ok(IpAddr::V4(right))) => {
       left == Ipv4Addr::UNSPECIFIED || right == Ipv4Addr::UNSPECIFIED || left == right

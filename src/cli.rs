@@ -20,7 +20,7 @@ use std::path::PathBuf;
   long_about = None,
   after_help = "Quick start
   schub hosts
-  schub generate
+  schub init
   schub validate
   schub doctor
   schub start -D
@@ -141,7 +141,15 @@ unparseable ports, and hosts that need a password but have no
     json: bool,
 
     /// config.toml to validate (overrides -c).
+    #[arg(id = "validation_path", value_name = "CONFIG")]
     config: Option<PathBuf>,
+  },
+
+  /// Create a new configuration interactively, without overwriting files.
+  Init {
+    /// SSH config to read (defaults to ~/.ssh/config).
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
   },
 
   /// Scaffold a config.toml from your SSH config (~/.ssh/config).
