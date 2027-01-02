@@ -11,18 +11,19 @@ import tomllib
 
 CHANGELOG = Path("CHANGELOG.md")
 UNRELEASED = "## [Unreleased]"
+PENDING = re.compile(rf"^{re.escape(UNRELEASED)}[ \t]*$", re.M)
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?"
-HEADING = re.compile(rf"^## \[({VERSION})\] - (\d{{4}}-\d{{2}}-\d{{2}})$", re.M)
+HEADING = re.compile(rf"^## \[({VERSION})\] - (\d{{4}}-\d{{2}}-\d{{2}})[ \t]*$", re.M)
 
 
 def sections(text):
     headings = list(HEADING.finditer(text))
-    if text.splitlines().count(UNRELEASED) != 1 or not headings:
+    if len(PENDING.findall(text)) != 1 or not headings:
         raise ValueError("Expected one Unreleased section followed by version history")
     front = text[:headings[0].start()]
-    if UNRELEASED not in front:
+    if not PENDING.search(front):
         raise ValueError("Unreleased must precede all versions")
-    prefix, pending = front.split(UNRELEASED, 1)
+    prefix, pending = PENDING.split(front)
     if prefix.strip() != "# Changelog" or re.search(r"^## ", pending, re.M):
         raise ValueError("Invalid Unreleased section")
     history = {}
@@ -33,7 +34,7 @@ def sections(text):
         if version in history or not body or re.search(r"^## ", body, re.M):
             raise ValueError(f"Duplicate, empty or malformed release section at {version}")
         history[version] = text[match.start():end].strip()
-    return pending.strip(), history
+    return pending.strip("\n") if pending.strip() else "", history
 
 
 def extract(text, version):

@@ -33,6 +33,14 @@ class ChangelogTests(unittest.TestCase):
             result = prepare(source, "1.0.0", "1.0.1", generated)
             self.assertIn("## [1.0.1]", extract(result, "1.0.1"))
 
+    def test_heading_whitespace_preserves_markdown(self):
+        notes = "    indented code\n\nLine one  \nLine two"
+        source = PENDING.replace("### Upgrade notes\n\nKeep this.", notes)
+        source = source.replace(UNRELEASED, UNRELEASED + "  ").replace("01-01", "01-01\t")
+        result = prepare(source, "1.0.0", "1.1.0", "")
+        self.assertIn(notes, extract(result, "1.1.0"))
+        self.assertTrue(result.endswith(OLD.replace("01-01", "01-01\t")))
+
     def test_invalid_releases(self):
         for source, previous, version, generated in [
             (EMPTY, "1.0.0", "1.0.1", UNRELEASED),
