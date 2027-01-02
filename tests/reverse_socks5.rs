@@ -231,7 +231,7 @@ async fn exercise(
     let output = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"))
       .env("HOME", home)
       .current_dir(home)
-      .arg("status")
+      .args(["status", "--verbose"])
       .output()
       .await
       .unwrap();

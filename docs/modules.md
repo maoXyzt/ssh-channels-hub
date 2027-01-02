@@ -8,7 +8,7 @@
 
 ```text
 src/
-|- bin/           sch and ssh-channels-hub entry points
+|- bin/           schub and ssh-channels-hub entry points
 |- app/daemon.rs  Readiness pipe, instance lock and shutdown wait
 |- app.rs         CLI dispatch, IPC, runtime orchestration
 |- lib.rs         public module exports
@@ -175,7 +175,7 @@ main
 
 ```text
 src/
-|- bin/           sch 和 ssh-channels-hub 命令入口
+|- bin/           schub 和 ssh-channels-hub 命令入口
 |- app/daemon.rs  就绪通知、实例锁和关闭等待
 |- app.rs         CLI 分发、IPC 和运行时编排
 |- lib.rs         公共模块导出

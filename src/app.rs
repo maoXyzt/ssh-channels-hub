@@ -81,12 +81,13 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       handle_restart(config_path, cli.debug).await?;
     }
     Commands::Status {
+      view,
       watch,
       interval,
       json,
       require_all,
     } => {
-      handle_status(config_path, watch, interval, json, require_all).await?;
+      handle_status(config_path, watch, interval, json, require_all, view).await?;
     }
     Commands::Wait { timeout, channel } => {
       wait_ready(&config_path, timeout, channel.as_deref()).await?
@@ -759,31 +760,75 @@ async fn render_status_once(config_path: &Path) -> StatusFrame {
   }
 }
 
-/// Draw one status frame to stdout. Returns `Err` only when the underlying
-/// config is unreadable in a way the user should know about; `Ok` covers
-/// "everything fine" and "service stopped, no daemon".
-fn draw_status_frame(frame: &StatusFrame, config_path: &Path) -> AnyhowResult<()> {
+fn selected_rows<'a>(
+  frame: &'a StatusFrame,
+  view: &cli::StatusView,
+) -> Result<Vec<&'a service::ChannelStatus>, &'static str> {
   if frame.config_missing {
+    return Err("configuration missing");
+  }
+  if frame.config_error.is_some() {
+    return Err("status unavailable");
+  }
+  let rows = &frame.status.channels;
+  if let Some(name) = &view.name {
+    let mut matched = rows.iter().filter(|row| row.name == *name);
+    let row = matched.next().ok_or("channel not found")?;
+    if matched.next().is_some() {
+      return Err("ambiguous channel name");
+    }
+    return Ok(vec![row]);
+  }
+  Ok(
+    rows
+      .iter()
+      .filter(|row| !view.failed || row.needs_attention())
+      .collect(),
+  )
+}
+
+fn draw_status_frame(
+  frame: &StatusFrame,
+  path: &Path,
+  view: &cli::StatusView,
+  json: bool,
+) -> AnyhowResult<()> {
+  let rows = selected_rows(frame, view);
+  if json {
+    println!(
+      "{}",
+      serde_json::json!({
+        "state":service_state_label(&frame.status.state),
+        "ready":ready(&frame.status,None),
+        "error":rows.as_ref().err(),
+        "channels":rows.as_deref().unwrap_or_default().iter().map(|row|channel_status_to_wire(row)).collect::<Vec<_>>(),
+      })
+    );
+  } else if frame.config_missing {
     ui::header("📋", "Service Status");
+    ui::fail(format!("Configuration file not found: {}", path.display()));
+    ui::hint("Run `schub generate` to scaffold a config.toml from ~/.ssh/config.");
+    if view.name.is_none() {
+      return Ok(());
+    }
+  } else if let Some(err) = &frame.config_error {
+    ui::fail(format!("Failed to load configuration: {err}"));
+  } else if let Ok(rows) = &rows {
+    ui::print_status_view(
+      &frame.status,
+      rows,
+      path,
+      frame.pid.as_deref(),
+      frame.note.as_deref(),
+      view.verbose || view.name.is_some(),
+    );
+  } else if let Err(reason) = rows {
     ui::fail(format!(
-      "Configuration file not found: {}",
-      config_path.display()
+      "{}: {reason}",
+      view.name.as_deref().unwrap_or("status")
     ));
-    ui::hint("Run `ssh-channels-hub generate` to scaffold a config.toml from ~/.ssh/config.");
-    return Ok(());
   }
-  if let Some(err) = &frame.config_error {
-    ui::header("📋", "Service Status");
-    ui::fail(format!("Failed to load configuration: {}", err));
-    return Err(anyhow::anyhow!("Failed to load config: {}", err));
-  }
-  ui::print_service_status(
-    &frame.status,
-    config_path,
-    frame.pid.as_deref(),
-    frame.note.as_deref(),
-  );
-  Ok(())
+  rows.map(|_| ()).map_err(anyhow::Error::msg)
 }
 
 /// ANSI clear screen + cursor-home. Used at the start of each watch frame so
@@ -821,42 +866,17 @@ async fn wait_ready(path: &Path, timeout: u32, channel: Option<&str>) -> AnyhowR
   }
 }
 
-fn print_snapshot(frame: &StatusFrame) {
-  let status = &frame.status;
-  let error = if frame.config_missing {
-    Some("configuration missing")
-  } else {
-    frame.config_error.as_ref().map(|_| "status unavailable")
-  };
-  println!(
-    "{}",
-    serde_json::json!({
-      "state":service_state_label(&status.state),
-      "ready":ready(status,None),
-      "error":error,
-      "channels":status.channels.iter().map(channel_status_to_wire).collect::<Vec<_>>(),
-    })
-  );
-}
-
 async fn handle_status(
   config_path: PathBuf,
   watch: bool,
   interval: u64,
   json: bool,
   require_all: bool,
+  view: cli::StatusView,
 ) -> AnyhowResult<()> {
   if !watch {
     let frame = render_status_once(&config_path).await;
-    if json {
-      print_snapshot(&frame);
-      anyhow::ensure!(
-        !frame.config_missing && frame.config_error.is_none(),
-        "Status unavailable"
-      );
-    } else {
-      draw_status_frame(&frame, &config_path)?;
-    }
+    draw_status_frame(&frame, &config_path, &view, json)?;
     anyhow::ensure!(
       !require_all || ready(&frame.status, None),
       "Service is not ready"
@@ -885,7 +905,7 @@ async fn handle_status(
 
     let frame = render_status_once(&config_path).await;
     if json {
-      print_snapshot(&frame);
+      let _ = draw_status_frame(&frame, &config_path, &view, true);
       continue;
     }
     // Best-effort clear; if the terminal doesn't support ANSI (e.g. legacy
@@ -895,7 +915,7 @@ async fn handle_status(
     // rendered (the error path inside draw_status_frame prints before
     // returning) and we want to keep polling so the user sees recovery the
     // moment they fix the file.
-    let _ = draw_status_frame(&frame, &config_path);
+    let _ = draw_status_frame(&frame, &config_path, &view, false);
     println!();
     ui::hint(format!(
       "↻ Refreshing every {}s. Press Ctrl+C to exit.",
@@ -1391,6 +1411,47 @@ mod tests {
       remote: "db.internal:3306".to_string(),
       health,
     }
+  }
+
+  #[test]
+  fn filtering_keeps_service_readiness_and_includes_degraded_gateways() {
+    let mut degraded = ch("gateway", ChannelHealth::Connected);
+    degraded.mode = crate::config::ChannelMode::HttpGateway;
+    degraded.activity.gateway = Some(crate::http_gateway::GatewayStats {
+      health: crate::http_gateway::stats::UpstreamHealth::Degraded,
+      ..Default::default()
+    });
+    let mut frame = StatusFrame {
+      status: ServiceStatus {
+        state: ServiceState::Running,
+        channels: vec![ch("ok", ChannelHealth::Connected), degraded],
+      },
+      pid: None,
+      note: None,
+      config_error: None,
+      config_missing: false,
+    };
+    let view = cli::StatusView {
+      failed: true,
+      ..Default::default()
+    };
+    assert_eq!(selected_rows(&frame, &view).unwrap().len(), 1);
+    assert!(ready(&frame.status, None));
+    frame.status.channels.push(ch(
+      "retry",
+      ChannelHealth::Reconnecting {
+        attempt: 1,
+        last_error: "offline".into(),
+      },
+    ));
+    frame.status.channels.push(ch(
+      "failed",
+      ChannelHealth::Failed {
+        error: "bad key".into(),
+      },
+    ));
+    assert_eq!(selected_rows(&frame, &view).unwrap().len(), 3);
+    assert!(!ready(&frame.status, None));
   }
 
   #[test]

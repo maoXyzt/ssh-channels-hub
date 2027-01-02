@@ -81,7 +81,7 @@ remote    = "3306"              # server connects to 127.0.0.1:3306
 
 **4. Validate and start**
 
-These commands assume an installed CLI. With uvx, use `uvx ssh-channels-hub` or `uvx --from ssh-channels-hub sch`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
+These commands assume an installed CLI. With uvx, use `uvx ssh-channels-hub` or `uvx --from ssh-channels-hub schub`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
 
 ```bash
 ssh-channels-hub validate config.toml
@@ -176,11 +176,11 @@ or [configuration semantics and limits](docs/configuration.md#forwarding-modes).
 
 ### Web status page
 
-For HTTP gateways, CLI and Web status show the last upstream result, request and failure counts, latency through response headers and the last error category. `status --json` exposes these in `channels[].activity.gateway`. These observations are passive and do not change SSH readiness.
+For HTTP gateways, `status --verbose` and Web status show the last upstream result, request and failure counts, latency through response headers and the last error category. `status --json` exposes these in `channels[].activity.gateway`. These observations are passive and do not change SSH readiness.
 
 Each channel also tracks bytes sent to and received from SSH, plus the last eight health changes. These survive reconnects and reset on restart. `status --json` includes timestamps in `channels[].activity.events`.
 
-`status` and the dashboard show the shared session’s active relay count, SSH round-trip time, negotiated algorithms and last disconnect. Channels on the same session repeat these totals. A missing RTT means no recent sample. Authentication errors distinguish rejection from an additional authentication step and list the methods offered by the server.
+`status --verbose` and the dashboard show the shared session’s active relay count, SSH round-trip time, negotiated algorithms and last disconnect. Channels on the same session repeat these totals. A missing RTT means no recent sample. Authentication errors distinguish rejection from an additional authentication step and list the methods offered by the server.
 
 The Web status page is enabled by default, and its loopback URL is printed at startup. It shows channel endpoints, health, retries, latest errors, and host-key remediation commands. HTTP Gateway channels include a mode badge, the remote HTTP listener, and the local HTTPS upstream; **Open upstream** opens the upstream using HTTPS. Health describes the SSH channel, not upstream HTTP availability.
 
@@ -218,17 +218,17 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 
 ## Commands
 
-Both `sch` and `ssh-channels-hub` use the same configuration and daemon. Generate completions with the command name you use. For the current session, run the line for your shell.
+Both `schub` and `ssh-channels-hub` use the same configuration and daemon. Generate completions with the command name you use. For the current session, run the line for your shell.
 
 ```sh
 # Bash
-source <(sch completions bash)
+source <(schub completions bash)
 # Zsh
-autoload -Uz compinit && compinit && source <(sch completions zsh)
+autoload -Uz compinit && compinit && source <(schub completions zsh)
 # Fish
-sch completions fish | source
+schub completions fish | source
 # PowerShell
-sch completions powershell | Out-String | Invoke-Expression
+schub completions powershell | Out-String | Invoke-Expression
 ```
 
 
@@ -240,6 +240,7 @@ sch completions powershell | Out-String | Invoke-Expression
 | `restart` | Stop the running service, then restart it as a daemon. |
 | `status` | Show service state, per-channel health (Connecting / Connected / Reconnecting / Failed / Stopped), PID, and endpoints. Add `--watch / -w` to refresh every `--interval / -n` seconds (default 2). |
 | `wait --timeout 30` | Wait for a running service with at least one channel and all channels connected. Add `--channel NAME` to wait for one unique channel. |
+| `status NAME` / `-v` / `--failed` | Use `status NAME` for one unique channel or `status --verbose` for all details. `status --failed` selects failed or reconnecting SSH channels and degraded gateways. Filters leave `ready` and `--require-all` service-wide. |
 | `status --require-all` | Exit nonzero unless all channels are ready. Use `--json` with `status`, `validate` or `test` for scripts. |
 | `port NAME` | Print the live TCP listener port. Set the listening endpoint to `127.0.0.1:0` for allocation and query again after reconnecting. |
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |

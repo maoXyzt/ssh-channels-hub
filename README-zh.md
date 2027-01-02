@@ -80,7 +80,7 @@ remote    = "3306"              # 服务器连接其本网络里的 127.0.0.1:33
 
 **4. 验证配置并启动**
 
-下列命令使用已安装的 CLI。使用 uvx 时，用 `uvx ssh-channels-hub` 或 `uvx --from ssh-channels-hub sch`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
+下列命令使用已安装的 CLI。使用 uvx 时，用 `uvx ssh-channels-hub` 或 `uvx --from ssh-channels-hub schub`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
 
 ```bash
 ssh-channels-hub validate config.toml
@@ -171,11 +171,11 @@ HTTP 网关告警会标明失败类别，详见[上游故障排查](docs/trouble
 
 ### Web 状态页
 
-HTTP 网关的 CLI 和 Web 状态会显示最近的上游结果、请求数、失败数、收到响应头前的耗时和最近的错误类别。`status --json` 在 `channels[].activity.gateway` 中提供这些数据。统计来自实际请求，不影响 SSH 就绪判断。
+HTTP 网关的 `status --verbose` 和 Web 状态会显示最近的上游结果、请求数、失败数、收到响应头前的耗时和最近的错误类别。`status --json` 在 `channels[].activity.gateway` 中提供这些数据。统计来自实际请求，不影响 SSH 就绪判断。
 
 每条通道独立统计发往 SSH 和从 SSH 收到的字节数，保留最近八次状态变化。重连后继续累计，重启服务时清零。`status --json` 的 `channels[].activity.events` 包含时间戳。
 
-`status` 和 Web 页面显示共享会话的活跃转发连接数、SSH 往返延迟、协商算法和最近一次断线原因。共用会话的各通道显示同一组数据，不应累加。延迟显示为横线表示暂无样本。认证失败时会区分凭证被拒绝和需要额外认证，并列出服务器提供的后续认证方式。
+`status --verbose` 和 Web 页面显示共享会话的活跃转发连接数、SSH 往返延迟、协商算法和最近一次断线原因。共用会话的各通道显示同一组数据，不应累加。延迟显示为横线表示暂无样本。认证失败时会区分凭证被拒绝和需要额外认证，并列出服务器提供的后续认证方式。
 
 Web 状态页默认开启，启动时会打印 loopback URL。页面展示 channel 端点、健康
 状态、重试次数、最近错误和主机密钥处置命令。HTTP Gateway 会显示模式标识、
@@ -219,17 +219,17 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 
 ## 命令
 
-`sch` 和 `ssh-channels-hub` 共用配置和后台服务。用你常用的命令名生成补全脚本。在当前会话中执行对应 Shell 的一行即可。
+`schub` 和 `ssh-channels-hub` 共用配置和后台服务。用你常用的命令名生成补全脚本。在当前会话中执行对应 Shell 的一行即可。
 
 ```sh
 # Bash
-source <(sch completions bash)
+source <(schub completions bash)
 # Zsh
-autoload -Uz compinit && compinit && source <(sch completions zsh)
+autoload -Uz compinit && compinit && source <(schub completions zsh)
 # Fish
-sch completions fish | source
+schub completions fish | source
 # PowerShell
-sch completions powershell | Out-String | Invoke-Expression
+schub completions powershell | Out-String | Invoke-Expression
 ```
 
 | 命令 | 作用 |
@@ -240,6 +240,7 @@ sch completions powershell | Out-String | Invoke-Expression
 | `restart` | 停止当前服务，再以 daemon 模式重新启动。 |
 | `status` | 显示服务状态、每条 channel 的实时健康状态（Connecting / Connected / Reconnecting / Failed / Stopped）、PID 和端点信息。添加 `--watch / -w` 可持续刷新，刷新间隔由 `--interval / -n` 控制（单位为秒，默认为 2）。 |
 | `wait --timeout 30` | 等待服务运行且至少有一条通道并全部连接。加 `--channel NAME` 只等待指定的唯一通道。 |
+| `status NAME` / `-v` / `--failed` | `status NAME` 查看唯一同名通道的详情，`status --verbose` 查看全部详情。`status --failed` 筛选失败、重连中的通道和上游降级的网关。筛选不改变全局 `ready` 和 `--require-all` 判断。 |
 | `status --require-all` | 未全部就绪时返回非零退出码。脚本可对 `status`、`validate`、`test` 使用 `--json`。 |
 | `port NAME` | 输出当前 TCP 监听端口。监听端写 `127.0.0.1:0` 可自动分配，重连后请重新查询。 |
 | `test` | 通过 IPC 核对运行状态，检查本地监听和反向注册。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |

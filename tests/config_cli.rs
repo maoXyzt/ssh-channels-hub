@@ -372,3 +372,56 @@ passphrase="secret-marker"
     }
   }
 }
+
+#[test]
+fn status_selects_named_details_and_keeps_json_errors_parseable() {
+  let dir = setup();
+  let config = r#"[[channels]]
+name="db"
+hostname="prod"
+direction="local->remote"
+local="5432"
+remote="5432"
+"#;
+  let path = dir.path().join("config.toml");
+  fs::write(
+    &path,
+    format!(
+      "{config}{}",
+      config.replace("db", "cache").replace("5432", "6379")
+    ),
+  )
+  .unwrap();
+  let compact = run(&dir, &["status"]);
+  assert!(compact.status.success());
+  let compact = String::from_utf8(compact.stdout).unwrap();
+  assert!(compact.contains("SSH STATE") && compact.contains("cache"));
+  let details = run(&dir, &["status", "db"]);
+  assert!(details.status.success());
+  let details = String::from_utf8(details.stdout).unwrap();
+  assert!(details.contains("SSH host prod") && !details.contains("cache"));
+  for (args, count, ok) in [
+    (vec!["status", "--failed", "--json"], 0, true),
+    (vec!["status", "db", "--json"], 1, true),
+    (vec!["status", "missing", "--json"], 0, false),
+    (
+      vec!["status", "--failed", "--require-all", "--json"],
+      0,
+      false,
+    ),
+  ] {
+    let output = run(&dir, &args);
+    assert_eq!(output.status.success(), ok);
+    let v: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(v["channels"].as_array().unwrap().len(), count);
+    assert_eq!(v["ready"], false);
+  }
+  fs::write(&path, format!("{config}{config}")).unwrap();
+  let duplicate = run(&dir, &["status", "db", "--json"]);
+  assert!(!duplicate.status.success());
+  assert!(
+    String::from_utf8(duplicate.stdout)
+      .unwrap()
+      .contains("ambiguous channel name")
+  );
+}

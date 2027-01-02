@@ -7,6 +7,7 @@ use crate::config::{ChannelTypeParams, Direction};
 use crate::service::{ChannelHealth, ChannelStatus, ServiceState, ServiceStatus};
 use owo_colors::{OwoColorize, Stream::Stdout, Style};
 use std::path::Path;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 // ---------- Styles ----------
 
@@ -323,6 +324,9 @@ pub fn resolved_channel_line(
 /// Colored badge for a `ChannelHealth`. Compact form for inline rendering;
 /// the caller is responsible for any extra context (e.g. last_error tail).
 pub fn health_badge(health: &ChannelHealth) -> String {
+  formatted_badge(health).0
+}
+fn formatted_badge(health: &ChannelHealth) -> (String, usize) {
   let (icon, label, style) = match health {
     ChannelHealth::Stopped => ("●", "Stopped".to_string(), dim()),
     ChannelHealth::Connecting { attempt } => (
@@ -340,17 +344,23 @@ pub fn health_badge(health: &ChannelHealth) -> String {
     }
     ChannelHealth::Failed { .. } => ("✗", "Failed".to_string(), red_bold()),
   };
-  format!(
+  let width = label.chars().count() + 2;
+  let badge = format!(
     "{} {}",
     icon.if_supports_color(Stdout, |t| t.style(style)),
     label.if_supports_color(Stdout, |t| t.style(style))
-  )
+  );
+  (badge, width)
 }
 
 /// Render the per-channel health table inside Service Status. Each row shows
 /// name, direction-tagged endpoints, and a colored health badge; rows in
 /// Reconnecting/Failed get a second dimmed line with the last error.
 pub fn print_channel_health_list(channels: &[ChannelStatus]) {
+  print_details(&channels.iter().collect::<Vec<_>>());
+}
+
+fn print_details(channels: &[&ChannelStatus]) {
   if channels.is_empty() {
     return;
   }
@@ -386,6 +396,7 @@ pub fn print_channel_health_list(channels: &[ChannelStatus]) {
       endpoints,
       badge,
     );
+    println!("      ↳ SSH host {} · {}", ch.hostname, ch.mode.label());
     if let Some(listener) = &ch.listener {
       let configured = match ch.direction {
         Direction::LocalToRemote => &ch.local,
@@ -434,6 +445,88 @@ pub fn print_service_status(
   pid: Option<&str>,
   note: Option<&str>,
 ) {
+  print_status_view(
+    status,
+    &status.channels.iter().collect::<Vec<_>>(),
+    config_path,
+    pid,
+    note,
+    true,
+  );
+}
+
+fn column(value: &str, width: usize) -> String {
+  let mut text: String = value.chars().filter(|c| !c.is_control()).collect();
+  if text.width() > width {
+    let mut used = 0;
+    text = text
+      .chars()
+      .take_while(|c| {
+        used += c.width().unwrap_or(0);
+        used < width
+      })
+      .collect();
+    text.push('…');
+  }
+  text.push_str(&" ".repeat(width.saturating_sub(text.width())));
+  text
+}
+
+#[test]
+fn compact_columns_align_wide_and_long_names() {
+  assert_eq!(column("数据库", 8), "数据库  ");
+  assert_eq!(column("database", 6), "datab…");
+  assert_eq!(column("中\n文通道", 6).width(), 6);
+}
+
+fn compact_rows(rows: &[&ChannelStatus]) {
+  let name = rows
+    .iter()
+    .map(|ch| ch.name.width())
+    .max()
+    .unwrap_or(0)
+    .clamp(4, 32);
+  let host = rows
+    .iter()
+    .map(|ch| ch.hostname.width())
+    .max()
+    .unwrap_or(0)
+    .clamp(8, 32);
+  println!(
+    "  {:name$}  {:host$}  {:18}  LOCAL ⇄ REMOTE",
+    "NAME", "SSH HOST", "SSH STATE"
+  );
+  for ch in rows {
+    let bound = ch.listener.as_ref().map(ToString::to_string);
+    let (local, remote) = match ch.direction {
+      Direction::LocalToRemote => (bound.as_deref().unwrap_or(&ch.local), ch.remote.as_str()),
+      Direction::RemoteToLocal => (ch.local.as_str(), bound.as_deref().unwrap_or(&ch.remote)),
+    };
+    let suffix = if ch.degraded() {
+      " · upstream degraded"
+    } else {
+      ""
+    };
+    let (state, width) = formatted_badge(&ch.health);
+    let padding = 20usize.saturating_sub(width).max(2);
+    println!(
+      "  {}  {}  {state}{:padding$}{local} {} {remote}{suffix}",
+      column(&ch.name, name),
+      column(&ch.hostname, host),
+      "",
+      direction_arrow(ch.direction)
+    );
+  }
+}
+
+pub(crate) fn print_status_view(
+  status: &ServiceStatus,
+  rows: &[&ChannelStatus],
+  config_path: &Path,
+  pid: Option<&str>,
+  note: Option<&str>,
+  verbose: bool,
+) {
   header("📋", "Service Status");
   kv("State", state_badge(&status.state));
   kv(
@@ -447,9 +540,15 @@ pub fn print_service_status(
   if let Some(pid) = pid {
     kv_dim("PID", pid);
   }
-  if !status.channels.is_empty() {
+  if rows.is_empty() {
+    info("No matching channels.");
+  } else {
     println!();
-    print_channel_health_list(&status.channels);
+    if verbose {
+      print_details(rows);
+    } else {
+      compact_rows(rows);
+    }
   }
   if let Some(note) = note {
     println!();

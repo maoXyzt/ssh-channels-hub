@@ -20,8 +20,8 @@ discovery and uses the supplied path.
 
 #### `completions`
 
-Both executable names share one CLI. `sch completions bash` writes a script for
-`sch` before logging or configuration lookup. Use `ssh-channels-hub completions bash`
+Both executable names share one CLI. `schub completions bash` writes a script for
+`schub` before logging or configuration lookup. Use `ssh-channels-hub completions bash`
 for the full command name. Zsh, Fish and PowerShell are supported too.
 
 #### `start`
@@ -51,8 +51,13 @@ The client checks the config, SSH aliases, jump prerequisites and route conflict
 #### `status`
 
 The command queries IPC for the service state and per-channel snapshots. It
-prints directions, endpoints, health, retry attempts, and recent failures.
-Connected rows also show the shared relay count, RTT, negotiated algorithms
+prints one compact row per channel with the live listener when known. Remote
+listener addresses reflect the requested host. Use `status NAME` for a unique
+channel or `status --verbose` for full details. `--failed` selects failed and
+reconnecting channels plus degraded gateways. The filters work with watch
+and JSON, leaving readiness and the summary service-wide. Missing or duplicate
+names fail a one-shot query and produce an error frame in watch mode.
+In the detailed view, connected rows also show the shared relay count, RTT, negotiated algorithms
 and previous disconnect reason.
 `--watch` repeats the query at the configured interval.
 
@@ -210,8 +215,8 @@ Ctrl+C or IPC stop
 
 #### `completions`
 
-两个命令共用同一套 CLI。`sch completions bash` 在初始化日志和查找配置前输出
-`sch` 的补全脚本。完整命令名对应 `ssh-channels-hub completions bash`。
+两个命令共用同一套 CLI。`schub completions bash` 在初始化日志和查找配置前输出
+`schub` 的补全脚本。完整命令名对应 `ssh-channels-hub completions bash`。
 也支持 Zsh、Fish 和 PowerShell。
 
 #### `start`
@@ -240,8 +245,11 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 #### `status`
 
-通过 IPC 查询服务状态和每条 channel 的快照，展示方向、endpoint、健康状态、
-重试次数和最近错误。已连接的行还会显示共享会话的活跃连接数、往返延迟、协商算法和上次断线原因。`--watch` 按指定间隔重复查询。
+默认每条通道一行，通过 IPC 查询状态和实际监听端口，远端主机地址为请求值。
+`status NAME` 查看唯一匹配的通道，`status --verbose` 查看全部详情。
+`--failed` 筛选失败、重连中的通道和上游降级的网关。筛选可搭配 watch 和 JSON，
+摘要和就绪判断仍针对全服务。名称不存在或重复时，单次查询失败，持续监控显示错误帧。
+详情包含重试次数和最近错误。详情视图中已连接的行还会显示共享会话的活跃连接数、往返延迟、协商算法和上次断线原因。`--watch` 按指定间隔重复查询。
 
 正向转发的 local 或反向转发的 remote 可填 `127.0.0.1:0`。连接后运行 `ssh-channels-hub port NAME` 查询分配的 TCP 端口，重连后请再次查询。名称不存在、重名、未连接或监听 Unix Socket 时返回错误。SSH 服务器可能改写请求的监听地址。
 
