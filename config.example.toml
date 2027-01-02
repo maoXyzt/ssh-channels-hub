@@ -52,6 +52,8 @@
 # Alternative grouped syntax for v0.13.0
 # [hosts.example-server]
 # postgres-dev = { L = "auto:5432" }
+# preview = { R = "18080:3000", enabled = false }
+# Use schub list --all to see disabled definitions. Restart to apply changes.
 
 # v0.13.0 shortcut for an additional channel
 # [[channels]]

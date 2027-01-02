@@ -109,6 +109,7 @@ impl Input {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawChannel {
+  enabled: Option<bool>,
   name: Option<String>,
   #[serde(alias = "host")]
   hostname: Option<String>,
@@ -129,6 +130,7 @@ pub(super) struct RawChannel {
 impl RawChannel {
   fn normalize(self) -> Result<ConnectionConfig> {
     let Self {
+      enabled,
       name,
       hostname,
       direction,
@@ -203,6 +205,7 @@ impl RawChannel {
       )
     };
     let channel = ConnectionConfig {
+      enabled: enabled.unwrap_or(true),
       name,
       hostname,
       direction,

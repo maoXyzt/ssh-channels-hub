@@ -151,8 +151,17 @@ unparseable ports, and hosts that need a password but have no
     command: ConfigCommand,
   },
 
-  /// List configured channels without contacting the daemon.
+  /// Enable a channel in the configuration for the next start.
+  Enable { name: String },
+
+  /// Disable a channel in the configuration for the next start.
+  Disable { name: String },
+
+  /// List enabled channels without contacting the daemon.
   List {
+    /// Include disabled channels and show their state.
+    #[arg(long)]
+    all: bool,
     #[arg(long)]
     json: bool,
   },

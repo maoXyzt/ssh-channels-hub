@@ -133,6 +133,13 @@ remote="127.0.0.1:5432""#,
       "{collision:?}"
     );
   }
+  let disabled =
+    format!("{config}\nenabled=false\n[[channels]]\nname='other'\nhost='fixture'\nL=1234");
+  let collision = f.run(&disabled, None).await;
+  assert!(
+    String::from_utf8_lossy(&collision.stderr).contains("overlaps"),
+    "{collision:?}"
+  );
   let output = f.run(&config, Some(&status)).await;
   assert!(output.status.success(), "{output:?}");
   let text = String::from_utf8_lossy(&output.stdout);

@@ -368,6 +368,24 @@ Use [SOCKS5, HTTP or mixed](../examples/README.md#4-use-the-local-network-from-t
 
 ### 4. Managing multiple channels
 
+With v0.13.0, define `my-server` in your SSH configuration and save this group to a new `project.toml`.
+
+```toml
+[hosts.my-server]
+postgres = { L = "auto:5432" }
+preview = { R = "18080:3000", enabled = false }
+```
+
+```sh
+schub -c project.toml list --all
+schub -c project.toml enable preview
+schub -c project.toml config expand
+schub -c project.toml disable preview
+schub -c project.toml validate
+```
+
+Changes take effect on the next start. Restart a running service with the same `-c project.toml`. Keep the original file because expansion omits authentication overrides. The next example uses classic syntax in a separate file.
+
 ```toml
 # server1 and server2 are defined in ~/.ssh/config
 
@@ -809,6 +827,24 @@ ssh-channels-hub start -c sockets.toml
 需要由远端应用选择目标时，使用[内置 SOCKS5、HTTP 或混合代理](../examples/README-zh.md#4-让远端使用本机网络)，省略 `local`。本机已有代理时，直接固定转发其端口。只访问一个 HTTPS 站点时，参见[网关和透传](#访问固定的-httpswss-服务)。内置代理没有身份认证，请使用可信服务器并核对实际监听地址。
 
 ### 4. 多 channels 管理
+
+v0.13.0 支持按 SSH 别名分组。将以下内容保存为新的 `project.toml`，确保 `my-server` 已在 SSH 配置中定义。
+
+```toml
+[hosts.my-server]
+postgres = { L = "auto:5432" }
+preview = { R = "18080:3000", enabled = false }
+```
+
+```sh
+schub -c project.toml list --all
+schub -c project.toml enable preview
+schub -c project.toml config expand
+schub -c project.toml disable preview
+schub -c project.toml validate
+```
+
+配置修改在下次启动时生效。服务运行期间用相同的 `-c project.toml` 重启。展开结果不含认证覆盖配置，请勿用它覆盖原文件。以下为传统写法的独立示例。
 
 ```toml
 # ~/.ssh/config 里已配好 server1 / server2

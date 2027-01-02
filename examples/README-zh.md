@@ -4,7 +4,7 @@
 
 **本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令，有等效 OpenSSH 命令时也会列出。
 
-以下命令使用 v0.12.0 的 `schub`。发版前请从源码构建，将 `target/release` 加入 PATH。用 `schub -c 文件名 list` 检查任意示例，无需 SSH 登录。
+短命令 `schub` 从 v0.12.0 起可用。分组与启停命令需 v0.13.0，发布前请从源码构建。用 `schub -c 文件名 list` 检查任意示例，无需 SSH 登录。
 
 ## 1. 快速选择
 
@@ -22,6 +22,18 @@
 | 与可信设备共享隧道 | [lan-sharing.toml](lan-sharing.toml) | 局域网设备 |
 | 在两台服务器上管理三条隧道 | [multiple-channels.toml](multiple-channels.toml) | 本机和远端 |
 | 调整断线后的重试间隔 | [reconnection.toml](reconnection.toml) | 本机 |
+
+### 分组与启停
+
+将 [grouped.toml](grouped.toml) 复制为 `project.toml`。默认只有数据库通道启用。启动本地 3000 端口的测试站点后执行以下命令。
+
+```sh
+schub -c project.toml list --all
+schub -c project.toml enable preview
+schub -c project.toml validate
+schub -c project.toml config expand
+schub -c project.toml disable preview
+```
 
 ## 2. 第一次运行
 

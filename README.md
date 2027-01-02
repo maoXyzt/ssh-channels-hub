@@ -33,7 +33,7 @@ Run directly with `uvx` (recommended, no installation required):
 uvx ssh-channels-hub --help
 ```
 
-The short command `schub` is available from v0.12.0. Until release, build from source to try the new commands. Once published, use `uvx --from ssh-channels-hub schub --help`. Bare `uvx schub` looks up a different package name.
+The short command `schub` is available from v0.12.0. For one-off use, run `uvx --from ssh-channels-hub schub --help`. Bare `uvx schub` looks up a different package name.
 
 Or install it with `pip` inside an activated virtual environment:
 
@@ -121,7 +121,7 @@ Group channels by SSH alias in v0.13.0. Preview explicit fields offline with `sc
 ```toml
 [hosts.my-server]
 db = { L = "auto:5432" }
-preview = { R = "8080:3000" }
+preview = { R = "8080:3000", enabled = false }
 ```
 
 From v0.13.0, a `[[channels]]` entry can use `host = "my-server"` and `L = "auto:5432"` for a dynamic local listener. Use `R = "8080:3000"` for a remote listener. See [short forms](docs/workflow.md#short-forms).
@@ -265,7 +265,9 @@ schub completions powershell | Out-String | Invoke-Expression
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
 | Diagnostic help | See [error codes and fixes](docs/troubleshooting.md#diagnostic-codes). |
 | `init [--ssh-config FILE]` | Create a new file interactively. Use `-c FILE` to choose its path. |
-| `list [--json]`, `add`, `remove` | [Inspect and edit channels](docs/workflow.md#editing-channels) in an existing configuration. Edits reject symlinks. On Unix you must own the file and its hard link count must be one. |
+| `enable NAME`, `disable NAME` | Change the next start or restart. Use `list --all` to include disabled channels. [Grouped example](examples/grouped.toml) |
+| `config expand [--json]` | Preview all channels offline, including disabled definitions, without authentication overrides. |
+| `list [--all] [--json]`, `add`, `remove` | [Inspect and edit channels](docs/workflow.md#editing-channels) in an existing configuration. Edits reject symlinks. On Unix you must own the file and its hard link count must be one. |
 | `doctor [--json] [--timeout 5]` | Check configuration, credentials locally, first-hop TCP, listeners and fixed local upstreams. [Probe scope](docs/workflow.md#doctor) |
 | `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |
 | `generate -o draft.toml` | Write commented templates from SSH aliases. Use `--force` to replace an existing regular file. |

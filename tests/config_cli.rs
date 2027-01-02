@@ -943,3 +943,128 @@ fn unsupported_group_edits_and_invalid_expansion_leave_secrets_private() {
     assert!(!format!("{result:?}").contains("secret-marker"));
   }
 }
+
+#[test]
+fn toggle_channels_preserves_style_and_displays_disabled_state() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  for entry in [
+    "[[channels]]\nname='web'\nhost='demo'\nR='8080:3000'",
+    "[hosts.demo]\nweb = { R = '8080:3000' }",
+    "[hosts.demo.web]\nR='8080:3000'",
+  ] {
+    fs::write(
+      &path,
+      format!("ssh_config='hosts'\n# keep this\n{entry} # retain\n"),
+    )
+    .unwrap();
+    for state in ["disable", "enable"] {
+      let result = run(&dir, &[state, "web"]);
+      assert!(result.status.success(), "{result:?}");
+      let text = fs::read_to_string(&path).unwrap();
+      assert!(
+        text.contains("# keep this") && text.contains("# retain") && text.contains("'8080:3000'"),
+        "{text}"
+      );
+      assert!(run(&dir, &[state, "web"]).status.success());
+      assert_eq!(fs::read_to_string(&path).unwrap(), text);
+      let active = state == "enable";
+      let list = run(&dir, &["list", "--all"]);
+      assert!(String::from_utf8_lossy(&list.stdout).contains(if active {
+        "\tenabled"
+      } else {
+        "\tdisabled"
+      }));
+      for args in [
+        &["list", "--all", "--json"][..],
+        &["config", "expand", "--json"],
+      ] {
+        let result = run(&dir, args);
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let row = if args[0] == "list" {
+          &data[0]
+        } else {
+          &data["channels"][0]
+        };
+        assert_eq!(row["enabled"], active);
+      }
+      for cmd in ["list", "status", "validate"] {
+        let out = run(&dir, &[cmd, "--json"]);
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let rows = if cmd == "list" {
+          &json
+        } else {
+          &json["channels"]
+        };
+        assert_eq!(
+          rows.as_array().unwrap().len(),
+          usize::from(active),
+          "{json}"
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn disabled_channels_skip_ssh_and_listener_checks_but_reserve_names() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let src = r#"ssh_config="hosts"
+[web]
+port=9100
+strict=true
+[hosts.missing]
+unresolved={L=9100,enabled=false}
+[hosts.demo]
+inactive={L=8888,enabled=false}
+active={L=8888}
+"#;
+  fs::write(&path, src).unwrap();
+  let out = run(&dir, &["validate", "--strict", "--json"]);
+  assert!(out.status.success(), "{out:?}");
+  for args in [
+    &["enable", "inactive"][..],
+    &["enable", "unresolved"],
+    &["disable", "unknown"],
+    &["add", "inactive", "--host", "demo", "-L", "8080"],
+  ] {
+    let out = run(&dir, args);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), src);
+  }
+  let out = run(&dir, &["doctor", "--json", "--timeout", "1"]);
+  let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+  assert_eq!(data["channels"].as_array().unwrap().len(), 1);
+  assert_eq!(data["channels"][0]["name"], "active");
+  fs::write(
+    &path,
+    "ssh_config='absent'\n[hosts.demo]\nweb={L=80,enabled=false}",
+  )
+  .unwrap();
+  assert!(run(&dir, &["validate"]).status.success());
+  assert!(!run(&dir, &["enable", "web"]).status.success());
+  assert!(run(&dir, &["remove", "web"]).status.success());
+}
+
+#[test]
+fn fully_disabled_skips_ipc_and_enable_checks_all_definitions() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let src = "ssh_config='hosts'\n[hosts.demo]\nweb={L=8080,enabled=false}\n";
+  fs::write(&path, src).unwrap();
+  fs::write(dir.path().join("ssh-channels-hub.port"), "invalid").unwrap();
+  for cmd in ["doctor", "test"] {
+    let out = run(&dir, &[cmd, "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+      String::from_utf8_lossy(&out.stdout).contains("No enabled channels"),
+      "{out:?}"
+    );
+  }
+  let bad = format!("{src}broken={{direction='local->remote',remote=80,enabled=false}}");
+  fs::write(&path, &bad).unwrap();
+  assert!(!run(&dir, &["enable", "web"]).status.success());
+  assert_eq!(fs::read_to_string(path).unwrap(), bad);
+}

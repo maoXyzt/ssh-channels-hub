@@ -301,8 +301,7 @@ impl ServiceManager {
     // Check port availability before starting channels
     let binds_to_check: Vec<(String, u16)> = self
       .config
-      .channels
-      .iter()
+      .active_channels()
       .filter_map(|conn| conn.local_listen_bind())
       .collect();
 
@@ -316,8 +315,7 @@ impl ServiceManager {
           if !occupied.is_empty() {
             let listing = self
               .config
-              .channels
-              .iter()
+              .active_channels()
               .filter_map(|channel| {
                 let bind = channel.local_listen_bind()?;
                 occupied.contains(&bind).then(|| {

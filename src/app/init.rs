@@ -157,6 +157,7 @@ fn channel(existing: &[ConnectionConfig], alias: &str) -> Result<ConnectionConfi
       (Direction::RemoteToLocal, mode, local, remote)
     };
     let conn = ConnectionConfig {
+      enabled: true,
       name: name.clone(),
       hostname: alias.into(),
       direction,
@@ -173,6 +174,9 @@ fn channel(existing: &[ConnectionConfig], alias: &str) -> Result<ConnectionConfi
 }
 
 pub(super) fn validate(config: &AppConfig) -> Result<()> {
+  for channel in &config.channels {
+    channel.validate()?;
+  }
   config.checked_web_port()?;
   let channels = config.build_channels()?;
   let report = config::check_jump_preflight(&channels, None);
