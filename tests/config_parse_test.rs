@@ -670,46 +670,53 @@ mode = "http-gateway"
 
 #[test]
 fn short_forms_normalize_to_explicit_channels() {
-  for (fields, dir, local, remote) in [
+  for (fields, dir, mode, local, remote) in [
     (
       "L=5432",
       Direction::LocalToRemote,
+      ChannelMode::Tcp,
       "127.0.0.1:5432",
       "127.0.0.1:5432",
     ),
     (
       "R='8080:3000'",
       Direction::RemoteToLocal,
+      ChannelMode::Tcp,
       "127.0.0.1:3000",
       "127.0.0.1:8080",
     ),
     (
       "L='auto:db:3306'",
       Direction::LocalToRemote,
+      ChannelMode::Tcp,
       "127.0.0.1:0",
       "db:3306",
     ),
     (
       "R='[::1]:auto:[::1]:80'",
       Direction::RemoteToLocal,
+      ChannelMode::Tcp,
       "[::1]:80",
       "[::1]:0",
     ),
     (
       "R='8443:443'\nmode='http-gateway'",
       Direction::RemoteToLocal,
+      ChannelMode::HttpGateway,
       "127.0.0.1:443",
       "127.0.0.1:8443",
     ),
     (
       "local='auto'\nremote=22\ndirection='local->remote'",
       Direction::LocalToRemote,
+      ChannelMode::Tcp,
       "127.0.0.1:0",
       "127.0.0.1:22",
     ),
     (
       "mode='http-gateway'\nremote=8080\nlocal='https://api.test'",
       Direction::RemoteToLocal,
+      ChannelMode::HttpGateway,
       "api.test:443",
       "127.0.0.1:8080",
     ),
@@ -720,6 +727,7 @@ fn short_forms_normalize_to_explicit_channels() {
     config.build_channels().unwrap();
     let c = &config.channels[0];
     assert_eq!(c.direction, dir);
+    assert_eq!(c.mode, mode);
     assert_eq!(c.local.as_ref().unwrap().to_string(), local);
     assert_eq!(c.remote.to_string(), remote);
     let expanded = toml::to_string(c).unwrap();
