@@ -449,6 +449,28 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn cancelling_setup_does_not_block_a_new_session_on_the_old_lookup() {
+    let (started, ready) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let session = SessionGateways::default();
+    let lookup = session.connector(move || {
+      started.send(()).unwrap();
+      blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+      Err("old session".into())
+    });
+    // As in the SSH worker, selecting another branch drops the setup future.
+    tokio::select! {
+      result = ready => result.unwrap(),
+      _ = lookup => panic!("lookup completed before release"),
+    }
+    drop(session);
+    let next = SessionGateways::default();
+    next.connector(|| Ok(test_connector())).await.unwrap();
+    release.send(()).unwrap();
+    assert!(next.gateway("localhost", 443).await.is_ok());
+  }
+
+  #[tokio::test]
   async fn failed_root_load_is_scoped_to_one_session() {
     let session = SessionGateways::default();
     assert!(
