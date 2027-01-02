@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-02
+
 ### Upgrade notes
 
 Existing v0.11.0 configurations and the full command name continue to work.
@@ -15,6 +17,22 @@ an `advice` object. Match its `code` instead of parsing the hint text.
 
 Rust callers matching `cli::Commands` should handle `Completions`, `Init`,
 `List`, `Add` and `Remove`, and the new `view: StatusView` field of `Status`.
+
+### Bug Fixes
+
+- Preserve listener conflicts and keep channel output on one line (#61)
+
+### Documentation
+
+- Guide users through setup, channel editing and diagnostics (#60)
+
+### Features
+
+- Ship sch and generate shell completions for both CLI names (#55)
+- Add compact status and channel filters and rename the shortcut to schub (#56)
+- Add actionable diagnostics for channel and service failures (#57)
+- Guide first-time users through schub init (#58)
+- List and edit configured channels from schub (#59)
 
 ## [0.11.0] - 2027-01-02
 
