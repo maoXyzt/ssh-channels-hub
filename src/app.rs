@@ -1,4 +1,5 @@
 use crate::diagnostic::{self, Advice};
+mod channels;
 mod daemon;
 mod doctor;
 mod init;
@@ -43,6 +44,7 @@ pub fn cli_main(name: &'static str) -> AnyhowResult<()> {
       cli.command,
       Commands::Status { json: true, .. }
         | Commands::Validate { json: true, .. }
+        | Commands::List { json: true }
         | Commands::Test { json: true }
         | Commands::Doctor { json: true, .. }
         | Commands::Port { .. }
@@ -117,6 +119,24 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       let result =
         handle_validate(&config.unwrap_or(config_path), strict, json, &mut report).map(|_| ());
       report.finish(result, json)?;
+    }
+    Commands::List { json } => {
+      tokio::task::spawn_blocking(move || channels::list(&config_path, json)).await??
+    }
+    Commands::Add {
+      name,
+      host,
+      local,
+      reverse,
+    } => {
+      tokio::task::spawn_blocking(move || {
+        let channel = channels::forward(name, host, local, reverse)?;
+        channels::edit(&config_path, &channel.name, Some(&channel))
+      })
+      .await??
+    }
+    Commands::Remove { name } => {
+      tokio::task::spawn_blocking(move || channels::edit(&config_path, &name, None)).await??
     }
     Commands::Init { ssh_config } => {
       let output = config_path.clone();

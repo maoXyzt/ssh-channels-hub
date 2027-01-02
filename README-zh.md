@@ -246,6 +246,7 @@ schub completions powershell | Out-String | Invoke-Expression
 | `test` | 通过 IPC 核对运行状态，检查本地监听和反向注册。用实际客户端验证端到端请求，详见[连接测试](docs/testing.md#中文)。 |
 | 诊断帮助 | 查看[错误码与处理方法](docs/troubleshooting.md#诊断码)。 |
 | `init [--ssh-config FILE]` | 交互创建配置，用 `-c FILE` 指定输出路径。 |
+| `list [--json]`、`add`、`remove` | [查看与编辑](docs/workflow.md#编辑通道)已有配置中的通道。 |
 | `doctor [--json] [--timeout 5]` | 检查配置、本地认证材料、首跳 TCP 连通性、监听和固定本地上游。[探测范围](docs/workflow.md#doctor-1) |
 | `validate` | 解析通道并列出配置问题。加 `--strict` 可在有警告时返回失败。 |
 | `generate -o draft.toml` | 根据 SSH 别名生成注释模板。加 `--force` 可替换已有普通文件。 |

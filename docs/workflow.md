@@ -77,6 +77,19 @@ Run `schub init -c project.toml` to select SSH aliases, name channels and choose
 
 Use `--ssh-config FILE` for a custom SSH file. The wizard saves its absolute path. It checks routing without attempting a login. If a target lacks `IdentityFile`, configure credentials manually before starting. Otherwise startup is optional and defaults to no.
 
+#### Editing channels
+
+```sh
+schub list --json
+schub add db --host prod -L 0:localhost:5432
+schub add preview --host prod -R 8080:localhost:3000
+schub remove preview
+```
+
+Pass `-c FILE` to select an existing file. List reads only configured channels, even offline. Add validates SSH aliases and routes. Use `[BIND:]PORT:HOST:PORT` with bracketed IPv6. The default bind is loopback. The listener comes first for both directions. Remove immediately deletes a single exact match and leaves auth settings alone.
+
+Edit commands require writable regular files with `[[channels]]` tables. Edit inline arrays manually. Changes replace the file atomically and take effect on the next start or restart. On Unix the new file is private to the owner.
+
 #### `doctor`
 
 Run `ssh-channels-hub doctor -c config.toml` before starting or while the service is running.
@@ -273,6 +286,19 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 运行 `schub init -c project.toml`，选择 SSH 别名、通道名和本地转发、反向转发、HTTP 网关或远端 SOCKS5。单独输入端口表示回环地址，也可输入 `host:port`。监听端口 `0` 表示动态分配。本地 TCP 检查只反映当时的占用情况，远端监听在启动后验证。向导将无认证的 SOCKS5 限制为回环监听，还需核对服务器的 `GatewayPorts` 策略。可连续添加多条通道，确认前输入结束会取消创建，不覆盖已有文件。
 
 `--ssh-config FILE` 会记录自定义 SSH 配置的绝对路径。向导检查路由，不尝试登录。目标缺少 `IdentityFile` 时需手动补充认证信息，否则可选择立即启动，默认不启动。
+
+#### 编辑通道
+
+```sh
+schub list --json
+schub add db --host prod -L 0:localhost:5432
+schub add preview --host prod -R 8080:localhost:3000
+schub remove preview
+```
+
+用 `-c FILE` 指定已有文件。列出通道无需连接服务。添加时会检查 SSH 别名和路由。格式为 `[绑定地址:]监听端口:目标主机:目标端口`，IPv6 用方括号，默认监听回环地址。两个方向都先写监听端。删除立即生效于配置文件，要求名称完全匹配且唯一，保留认证配置。
+
+编辑命令要求可写普通文件和 `[[channels]]` 表，内联数组需手动修改。配置通过原子替换保存，Unix 下新文件仅当前用户可读写。下次启动或重启后服务才会应用变更。
 
 #### `doctor`
 
