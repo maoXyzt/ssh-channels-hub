@@ -45,7 +45,11 @@ Exports the modules used by integration tests and downstream Rust code.
 #### `cli.rs`
 
 Defines global options and the `start`, `stop`, `restart`, `status`, `validate`,
-`generate`, `hosts`, and `test` subcommands with `clap`.
+`generate`, `hosts`, `wait`, `port`, `doctor` and `test` subcommands with `clap`.
+
+#### `doctor.rs`
+
+Runs local authentication checks and bounded connectivity probes. Reuses validation, IPC and live listener checks without starting a service.
 
 #### `config.rs`
 
@@ -206,7 +210,11 @@ src/
 #### `cli.rs`
 
 使用 `clap` 定义全局选项以及 `start`、`stop`、`restart`、`status`、`validate`、
-`generate`、`hosts` 和 `test` 子命令。
+`generate`、`hosts`、`wait`、`port`、`doctor` 和 `test` 子命令。
+
+#### `doctor.rs`
+
+检查本地认证材料并执行带时限的连通性探测。复用配置校验、IPC 和在线监听检查，不启动服务。
 
 #### `config.rs`
 

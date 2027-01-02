@@ -36,18 +36,16 @@ impl Failure {
     if !error.is_connect() {
       return Self::Http;
     }
-    if let Some(failure) = error
-      .source()
-      .and_then(|source| source.downcast_ref::<Failure>())
-    {
+    Self::connection(error.source())
+  }
+
+  pub(super) fn connection(source: Option<&(dyn std::error::Error + 'static)>) -> Self {
+    if let Some(failure) = source.and_then(|source| source.downcast_ref::<Failure>()) {
       return *failure;
     }
     // hyper-rustls forwards HTTP connector errors unchanged. Other errors
     // while opening an HTTPS connection come from name validation or TLS.
-    if let Some(connect) = error
-      .source()
-      .and_then(|e| e.downcast_ref::<ConnectError>())
-    {
+    if let Some(connect) = source.and_then(|e| e.downcast_ref::<ConnectError>()) {
       if connect.source().is_some_and(|e| e.is::<LookupError>()) {
         Self::Dns
       } else {

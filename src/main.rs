@@ -1,6 +1,7 @@
 mod cli;
 mod config;
 mod daemon;
+mod doctor;
 mod error;
 mod host_check;
 mod http_gateway;
@@ -48,6 +49,7 @@ fn main() -> AnyhowResult<()> {
       Commands::Status { json: true, .. }
         | Commands::Validate { json: true, .. }
         | Commands::Test { json: true }
+        | Commands::Doctor { json: true, .. }
         | Commands::Port { .. }
         | Commands::Hosts {
           format: HostOutputFormat::Json,
@@ -95,13 +97,25 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
     Commands::Wait { timeout, channel } => {
       wait_ready(&config_path, timeout, channel.as_deref()).await?
     }
+    Commands::Doctor { json, timeout } => {
+      let mut report = CheckReport::default();
+      let result = doctor::run(
+        config_path,
+        Duration::from_secs(timeout.into()),
+        json,
+        &mut report,
+      )
+      .await;
+      report.finish(result, json)?;
+    }
     Commands::Validate {
       config,
       strict,
       json,
     } => {
       let mut report = CheckReport::default();
-      let result = handle_validate(&config.unwrap_or(config_path), strict, json, &mut report);
+      let result =
+        handle_validate(&config.unwrap_or(config_path), strict, json, &mut report).map(|_| ());
       report.finish(result, json)?;
     }
     Commands::Generate {
@@ -933,7 +947,7 @@ fn handle_validate(
   strict: bool,
   json: bool,
   report: &mut CheckReport,
-) -> AnyhowResult<()> {
+) -> AnyhowResult<(AppConfig, Vec<config::ChannelConfig>)> {
   if !json {
     ui::header("🔍", "Validating configuration");
     ui::kv_dim("Config", path.display());
@@ -1011,7 +1025,7 @@ fn handle_validate(
       }
     }
   }
-  Ok(())
+  Ok((config, channels))
 }
 
 fn write_scaffold(input: &Path, output: &Path, scaffold: &str, force: bool) -> AnyhowResult<()> {
@@ -1270,6 +1284,43 @@ fn overlaps_ipc(ip: std::net::IpAddr) -> bool {
   ip.is_unspecified() || ip == std::net::Ipv4Addr::LOCALHOST
 }
 
+async fn checked_live_status(
+  config_path: &Path,
+  config: &AppConfig,
+  port: u16,
+) -> AnyhowResult<service::ServiceStatus> {
+  // Do not send an IPC command to a configured listener via stale metadata.
+  for local in config.channels.iter().filter_map(|c| c.listener()) {
+    if local.port == port && local.unix_path().is_none() {
+      let mut addresses = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::net::lookup_host((local.host.as_str(), port)),
+      )
+      .await
+      .context("Listener lookup timed out")??
+      .peekable();
+      anyhow::ensure!(
+        addresses.peek().is_some(),
+        "Could not resolve local listener {local}"
+      );
+      anyhow::ensure!(
+        !addresses.any(|addr| overlaps_ipc(addr.ip())),
+        "IPC port overlaps a configured local listener"
+      );
+    }
+  }
+  let status = tokio::time::timeout(Duration::from_secs(3), query_status_port(port, config_path))
+    .await
+    .context("Timed out waiting for service status")?
+    .context("Cannot verify channels without live service status")?;
+  anyhow::ensure!(
+    status.state == ServiceState::Running,
+    "Service is not running"
+  );
+
+  Ok(status)
+}
+
 async fn handle_test(
   config_path: PathBuf,
   json: bool,
@@ -1294,38 +1345,7 @@ async fn handle_test(
   }
   let port = daemon::read_port(&config_path)?
     .context("Cannot verify channels without live service status")?;
-  // Do not send an IPC command to a configured listener via stale metadata.
-  for local in config.channels.iter().filter_map(|c| c.listener()) {
-    if local.port == port && local.unix_path().is_none() {
-      let mut addresses = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::net::lookup_host((local.host.as_str(), port)),
-      )
-      .await
-      .context("Listener lookup timed out")??
-      .peekable();
-      anyhow::ensure!(
-        addresses.peek().is_some(),
-        "Could not resolve local listener {local}"
-      );
-      anyhow::ensure!(
-        !addresses.any(|addr| overlaps_ipc(addr.ip())),
-        "IPC port overlaps a configured local listener"
-      );
-    }
-  }
-  let mut status = tokio::time::timeout(
-    Duration::from_secs(3),
-    query_status_port(port, &config_path),
-  )
-  .await
-  .context("Timed out waiting for service status")?
-  .context("Cannot verify channels without live service status")?;
-  anyhow::ensure!(
-    status.state == ServiceState::Running,
-    "Service is not running"
-  );
-
+  let mut status = checked_live_status(&config_path, &config, port).await?;
   let mut failed = 0;
   for conn in &config.channels {
     let check = check_channel(conn, &mut status.channels).await;
