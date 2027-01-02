@@ -157,6 +157,8 @@ fn channel(existing: &[ConnectionConfig], alias: &str) -> Result<ConnectionConfi
       (Direction::RemoteToLocal, mode, local, remote)
     };
     let conn = ConnectionConfig {
+      via_ssh: None,
+      target: None,
       enabled: true,
       name: name.clone(),
       hostname: alias.into(),

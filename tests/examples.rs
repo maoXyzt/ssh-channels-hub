@@ -43,6 +43,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
           (Direction::LocalToRemote, Some(_), Some(_)) => "socket-to-socket",
           _ => panic!("Unexpected socket endpoints in {path:?}"),
         },
+        Relay { .. } => "relay",
         DirectTcpIp { .. } => "local",
         ForwardedTcpIp {
           mode: ChannelMode::HttpGateway,
@@ -64,6 +65,7 @@ fn standalone_examples_resolve_with_fixture_hosts() {
       "reverse-socks5" => vec!["SOCKS5"],
       "http-gateway" => vec!["gateway"],
       "remote-forward" | "forward-existing-proxy" | "https-passthrough" => vec!["remote"],
+      "ssh-relay" => vec!["relay"],
       "grouped" => vec!["local"],
       "multiple-channels" => vec!["local", "remote", "local"],
       "proxy-jump" => {

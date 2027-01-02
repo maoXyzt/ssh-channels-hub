@@ -111,6 +111,7 @@ The [examples guide](examples/README.md) walks through starting and testing a tu
 | Forward Unix sockets | [Both directions](examples/unix-sockets.toml) · [Local and socket-to-socket listeners](examples/unix-local.toml) |
 | Reach multiple destinations through this machine | [Built-in SOCKS5](examples/reverse-socks5.toml) · [HTTP](examples/reverse-http.toml) · [Mixed](examples/reverse-mixed.toml) · [Existing HTTP proxy](examples/forward-existing-proxy.toml) |
 | Reach one HTTPS service from the server | [Client handles TLS](examples/https-passthrough.toml) · [Gateway handles TLS](examples/http-gateway.toml) |
+| Let B reach C through two SSH connections from A | [SSH relay](examples/ssh-relay.toml) · `R = "18080:8080", via_ssh = "other-server"` |
 | Connect via a bastion or share access | [ProxyJump](examples/proxy-jump.toml) · [LAN sharing](examples/lan-sharing.toml) |
 | Manage long-running tunnels | [Multiple channels](examples/multiple-channels.toml) · [Reconnection](examples/reconnection.toml) |
 

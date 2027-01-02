@@ -170,10 +170,17 @@ impl ChannelStatus {
   }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelayStatus {
+  pub via_ssh: String,
+  pub target: crate::config::Endpoint,
+}
+
 /// One row in `ServiceStatus.channels` — captures everything `status` and
 /// `--watch` need to render a channel without re-reading config.toml.
 #[derive(Debug, Clone)]
 pub struct ChannelStatus {
+  pub relay: Option<RelayStatus>,
   pub activity: ChannelActivity,
   pub name: String,
   pub hostname: String,
@@ -194,7 +201,7 @@ pub struct ServiceManager {
   managers: Arc<Mutex<Vec<SshManager>>>,
 }
 
-fn same_ssh_route(left: &ChannelConfig, right: &ChannelConfig) -> bool {
+pub(crate) fn same_ssh_route(left: &ChannelConfig, right: &ChannelConfig) -> bool {
   left.host == right.host
     && left.port == right.port
     && left.username == right.username
@@ -210,6 +217,9 @@ enum RemoteBind<'a> {
 
 fn remote_bind(config: &ChannelConfig) -> Option<RemoteBind<'_>> {
   match config.params {
+    ChannelTypeParams::Relay { ref remote, .. } if remote.port != 0 => {
+      Some(RemoteBind::Tcp(remote.port))
+    }
     ChannelTypeParams::Stream {
       direction: Direction::RemoteToLocal,
       ref remote,
@@ -267,6 +277,27 @@ pub(crate) fn group_channels(channels: Vec<ChannelConfig>) -> Result<Vec<Vec<Cha
     }
   }
 
+  // Route exits are session dependencies, never additional public channels.
+  let exits: Vec<_> = groups
+    .iter()
+    .flatten()
+    .filter_map(|c| match &c.params {
+      ChannelTypeParams::Relay { via, .. } => Some(via.as_ref().clone()),
+      _ => None,
+    })
+    .collect();
+  for exit in exits {
+    if let Some(group) = groups.iter_mut().find(|g| same_ssh_route(&g[0], &exit)) {
+      if !group
+        .iter()
+        .any(|c| matches!(c.params, ChannelTypeParams::RelayExit))
+      {
+        group.push(exit);
+      }
+    } else {
+      groups.push(vec![exit]);
+    }
+  }
   Ok(groups)
 }
 
@@ -363,13 +394,27 @@ impl ServiceManager {
         return Err(error);
       }
     };
-    for channel_group in groups {
-      let mut manager = SshManager::new(channel_group.clone(), self.config.reconnection.clone());
-
+    let pending: Vec<_> = groups
+      .iter()
+      .map(|group| SshManager::new(group.clone(), self.config.reconnection.clone()))
+      .collect();
+    for manager in &pending {
+      manager.link_exits(&pending)?;
+    }
+    for (channel_group, mut manager) in groups.into_iter().zip(pending) {
       match manager.start().await {
         Ok(_) => {
           for channel_config in &channel_group {
             match &channel_config.params {
+              ChannelTypeParams::RelayExit => continue,
+              ChannelTypeParams::Relay {
+                remote,
+                target,
+                via,
+              } => ui::success(ui::single_line(&format!(
+                "{}  {}:{remote} → {target} via {}",
+                channel_config.name, channel_config.hostname, via.hostname
+              ))),
               ChannelTypeParams::Stream {
                 direction,
                 local,
@@ -638,6 +683,37 @@ mod tests {
       },
       proxy_jumps: Vec::new(),
     }
+  }
+
+  #[test]
+  fn relays_share_compatible_exits_but_not_conflicting_reverse_ports() {
+    let relay = |name: &str, key: &str, port| {
+      let mut entry = channel(name, "entry", "/entry", 0);
+      let mut via = channel(name, "exit", key, 0);
+      via.params = ChannelTypeParams::RelayExit;
+      entry.params = ChannelTypeParams::Relay {
+        via: Box::new(via),
+        remote: crate::config::Endpoint::tcp("127.0.0.1", port),
+        target: crate::config::Endpoint::tcp("db.internal", 5432),
+      };
+      entry
+    };
+    let groups = group_channels(vec![
+      relay("a", "/a", 1024),
+      relay("b", "/a", 1024),
+      relay("c", "/b", 1025),
+    ])
+    .unwrap();
+    // Two entry sessions plus one exit per credential set.
+    assert_eq!(groups.len(), 4);
+    let managers: Vec<_> = groups
+      .into_iter()
+      .map(|g| SshManager::new(g, Default::default()))
+      .collect();
+    for m in &managers {
+      m.link_exits(&managers).unwrap();
+    }
+    assert_eq!(managers.iter().flat_map(SshManager::snapshots).count(), 3);
   }
 
   #[test]

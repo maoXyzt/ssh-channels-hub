@@ -243,7 +243,9 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
         Direction::RemoteToLocal => ("inbound", "Inbound", "SSH -R", "←"),
       };
     let is_gateway = channel.mode == ChannelMode::HttpGateway;
-    let local_label = if is_gateway {
+    let local_label = if channel.relay.is_some() {
+      "SSH target"
+    } else if is_gateway {
       "HTTPS upstream"
     } else {
       "Local"
@@ -278,7 +280,11 @@ fn render(status: &ServiceStatus, page_context: &PageContext) -> String {
       (Some(listener), Direction::RemoteToLocal) => (channel.local.clone(), listener.to_string()),
       _ => (channel.local.clone(), channel.remote.clone()),
     };
-    let action = local_url(&local)
+    let action = channel
+      .relay
+      .is_none()
+      .then(|| local_url(&local))
+      .flatten()
       .map(|url| {
         if is_gateway {
           url.replacen("http://", "https://", 1)
@@ -438,6 +444,7 @@ mod tests {
       let status = ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          relay: None,
           activity: Default::default(),
           listener: Some(crate::config::Endpoint::tcp("127.0.0.1", 4321)),
           session: None,
@@ -476,6 +483,7 @@ mod tests {
       state: ServiceState::Running,
       channels: vec![
         ChannelStatus {
+          relay: None,
           activity: crate::service::ChannelActivity {
             gateway: None,
             sent_bytes: 10,
@@ -501,6 +509,7 @@ mod tests {
           health: ChannelHealth::Connected,
         },
         ChannelStatus {
+          relay: None,
           activity: Default::default(),
           listener: None,
           session: None,
@@ -559,6 +568,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
+          relay: None,
           activity: crate::service::ChannelActivity {
             gateway: Some(crate::http_gateway::GatewayStats {
               last_error: Some("<tls>".into()),
@@ -611,7 +621,7 @@ mod tests {
       &ServiceStatus {
         state: ServiceState::Running,
         channels: vec![ChannelStatus {
-          activity: Default::default(),
+          relay:None,          activity: Default::default(),
           listener: None,
           session: None,
           name: "db".into(),

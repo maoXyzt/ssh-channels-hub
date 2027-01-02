@@ -35,8 +35,9 @@ pub(super) fn list(path: &Path, json: bool, all: bool) -> Result<()> {
         single_line(&c.name),
         single_line(&c.hostname),
         c.direction.as_arrow(),
-        c.local
-          .map(|e| single_line(&e.to_string()))
+        c.relay_label()
+          .map(|l| single_line(&l))
+          .or_else(|| c.local.as_ref().map(|e| single_line(&e.to_string())))
           .unwrap_or_else(|| "-".into()),
         single_line(&c.remote.to_string()),
         c.mode.label(),
@@ -58,6 +59,7 @@ pub(super) fn forward(
   hostname: String,
   local: Option<String>,
   reverse: Option<String>,
+  via_ssh: Option<String>,
 ) -> Result<(ConnectionConfig, String)> {
   ensure!(
     !name.trim().is_empty() && name == name.trim() && !name.chars().any(char::is_control),
@@ -69,14 +71,21 @@ pub(super) fn forward(
     _ => bail!("Specify either -L or -R"),
   };
   let (local, remote) = crate::config::forward_endpoints(direction, &spec)?;
+  let (local, target) = if via_ssh.is_some() {
+    (None, Some(local))
+  } else {
+    (Some(local), None)
+  };
   Ok((
     ConnectionConfig {
+      via_ssh,
+      target,
       enabled: true,
       name,
       hostname,
       direction,
       mode: ChannelMode::Tcp,
-      local: Some(local),
+      local,
       remote,
       gateway_timeouts: None,
     },
@@ -99,7 +108,7 @@ fn add_grouped(doc: Document<&str>, channel: &ConnectionConfig, spec: &str) -> R
     Direction::LocalToRemote => "L",
     Direction::RemoteToLocal => "R",
   };
-  let item = if group.is_implicit() && !group.is_empty() {
+  let mut item = if group.is_implicit() && !group.is_empty() {
     let mut nested = Table::new();
     nested.insert(key, toml_edit::value(spec));
     Item::Table(nested)
@@ -108,6 +117,12 @@ fn add_grouped(doc: Document<&str>, channel: &ConnectionConfig, spec: &str) -> R
     inline.insert(key, spec.into());
     toml_edit::value(inline)
   };
+  if let Some(alias) = &channel.via_ssh {
+    item
+      .as_table_like_mut()
+      .context("Expected a channel table")?
+      .insert("via_ssh", toml_edit::value(alias));
+  }
   ensure!(
     group.insert(&channel.name, item).is_none(),
     "Duplicate channel name"

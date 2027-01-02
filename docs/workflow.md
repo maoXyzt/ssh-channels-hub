@@ -19,6 +19,10 @@ L = "auto:5432"
 
 For a reverse proxy, replace the L line with `socks5 = 1080`, `http = 8080` or `mixed = 7890`. These request loopback only. Check server GatewayPorts before use. With explicit fields, proxy and HTTP gateway modes imply reverse forwarding. An HTTP gateway also accepts `R = "8080:api.example.com:443"` with `mode = "http-gateway"`.
 
+#### SSH relay
+
+In an existing file on A, `schub add web --host my-server -R 18080:8080 --via-ssh other-server` creates a reverse TCP listener on B with C as the dialer. `wait` requires registration on B and an authenticated session to C. `port` reports B’s port once ready. `doctor` checks both credentials and first hops, skipping the target on C. `status --json` includes `relay.via_ssh` and `relay.target`. Test the application from B separately. If C disconnects, new requests fail until C reconnects. No local fallback occurs.
+
 ### 1. Process startup
 
 ```text
@@ -256,6 +260,10 @@ L = "auto:5432"
 `L` 在本地监听，`R` 在远端监听。命令行 `-L` 和 `-R` 采用相同规则。单端口表示两端相同，双端口依次指定监听端和目标端。完整格式为 `[绑定地址:]监听端口:目标主机:目标端口`，IPv6 地址加方括号。Unix 套接字使用完整字段。简写互斥，不可同时填写 direction、local 或 remote。
 
 反向代理可将 L 行替换为 `socks5 = 1080`、`http = 8080` 或 `mixed = 7890`。这些简写只请求回环监听，请核对服务器 GatewayPorts。使用完整字段时，代理和 HTTP 网关模式可省略反向转发方向。网关也支持 `R = "8080:api.example.com:443"` 搭配 `mode = "http-gateway"`。
+
+#### SSH 中转
+
+在 A 上对已有配置执行 `schub add web --host my-server -R 18080:8080 --via-ssh other-server`，让 B 监听，由 C 发起 TCP 连接。`wait` 等待 B 注册成功且 C 完成认证，`port` 在就绪后返回 B 的端口。`doctor` 检查两端凭据和首跳，跳过 C 侧目标。`status --json` 包含 `relay.via_ssh` 和 `relay.target`。请在 B 上另行验证应用。C 断线期间拒绝新请求，不会改为从 A 连接目标。
 
 ### 1. 进程启动
 

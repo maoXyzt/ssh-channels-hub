@@ -187,6 +187,9 @@ unparseable ports, and hosts that need a password but have no
       required_unless_present = "local"
     )]
     reverse: Option<String>,
+    /// Open the -R destination through this second SSH Host alias.
+    #[arg(long, requires = "reverse")]
+    via_ssh: Option<String>,
   },
 
   /// Remove one uniquely named channel from the configuration.

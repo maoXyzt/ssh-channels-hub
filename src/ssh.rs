@@ -224,6 +224,7 @@ struct ClientHandler {
 enum ReverseTarget {
   Proxy(ChannelMode),
   Fixed(Endpoint),
+  Relay(ChannelCell, Endpoint),
   HttpGateway(Box<HttpGateway>),
 }
 
@@ -242,15 +243,18 @@ impl ReverseDestination {
           .await
           .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))?
       }
-      ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Expected a fixed destination",
-      )),
+      ReverseTarget::Relay(..) | ReverseTarget::Proxy(_) | ReverseTarget::HttpGateway(_) => {
+        Err(std::io::Error::new(
+          std::io::ErrorKind::Unsupported,
+          "Expected a fixed destination",
+        ))
+      }
     }
   }
 
   async fn relay(self, channel: russh::Channel<russh::client::Msg>) {
     match self.target.clone() {
+      ReverseTarget::Relay(..) => unreachable!("relay handed to the exit before acceptance"),
       ReverseTarget::Fixed(_) => match self.connect().await {
         Ok(mut stream) => {
           let mut channel_stream = self.traffic.track(channel.into_stream());
@@ -303,6 +307,7 @@ impl ReverseDestination {
   fn local_addr(&self) -> String {
     match &self.target {
       ReverseTarget::Fixed(endpoint) => endpoint.to_string(),
+      ReverseTarget::Relay(_, endpoint) => format!("{endpoint} via SSH"),
       ReverseTarget::Proxy(mode) => mode.label().into(),
       ReverseTarget::HttpGateway(_) => "HTTP gateway".to_string(),
     }
@@ -477,7 +482,7 @@ impl ClientHandler {
     let cancel = self.session_cancel.clone();
     let metrics = self.metrics.clone();
     self.reverse_tasks.spawn(async move {
-      let _slot = slot;
+      let entry_slot = slot;
       let destination = tokio::select! {
         _ = cancel.cancelled() => return,
         _ = tokio::time::sleep(OPEN_TIMEOUT) => None,
@@ -491,6 +496,38 @@ impl ClientHandler {
           .await;
         return;
       };
+      if let ReverseTarget::Relay(exit, target) = destination.target {
+        let live = exit.lock().unwrap_or_else(|e| e.into_inner()).live.clone();
+        let Some(live) = live else {
+          reply.reject(ChannelOpenFailure::ConnectFailed).await;
+          return;
+        };
+        let Ok(permit) = live.reserve(entry_slot.semaphore()) else {
+          reply.reject(ChannelOpenFailure::ResourceShortage).await;
+          return;
+        };
+        let Ok(queue) = live.requests.try_reserve() else {
+          reply.reject(ChannelOpenFailure::ResourceShortage).await;
+          return;
+        };
+        // The exit may disappear with a queued or never-polled request.
+        // Give it close-on-drop ownership before confirming on the entry.
+        let stream = channel.into_stream();
+        reply.accept().await;
+        queue.send(ExitRequest {
+          stream,
+          entry_cancel: cancel,
+          _entry_slot: entry_slot,
+          _exit_slot: permit,
+          _active: metrics.active_relay(),
+          route: DirectRoute {
+            name: destination.channel_name,
+            dest: target,
+            traffic: destination.traffic,
+          },
+        });
+        return;
+      }
       reply.accept().await;
       let _active = metrics.active_relay();
       tokio::select! {
@@ -533,7 +570,37 @@ impl SshManager {
   }
 
   pub fn channel_count(&self) -> usize {
-    self.configs.len()
+    self
+      .configs
+      .iter()
+      .filter(|c| !matches!(c.params, ChannelTypeParams::RelayExit))
+      .count()
+  }
+
+  // Wire each logical relay to the matching manager before any workers start.
+  pub(crate) fn link_exits(&self, managers: &[Self]) -> Result<()> {
+    for (config, cell) in self.configs.iter().zip(&self.health) {
+      if let ChannelTypeParams::Relay { via, .. } = &config.params {
+        let exit = managers
+          .iter()
+          .flat_map(|m| m.configs.iter().zip(&m.health))
+          .find(|(c, _)| {
+            matches!(c.params, ChannelTypeParams::RelayExit)
+              && crate::service::same_ssh_route(via, c)
+          })
+          .ok_or_else(|| AppError::Config("Missing relay exit manager".into()))?;
+        exit
+          .1
+          .lock()
+          .unwrap_or_else(|e| e.into_inner())
+          .dependents
+          .push(Arc::downgrade(cell));
+        let mut state = cell.lock().unwrap_or_else(|e| e.into_inner());
+        state.via = Some(exit.1.clone());
+        state.exit_health = Some(ChannelHealth::Stopped);
+      }
+    }
+    Ok(())
   }
 
   /// Snapshots for the `status` command: topology and live health per channel.
@@ -543,6 +610,7 @@ impl SshManager {
       .configs
       .iter()
       .zip(&self.health)
+      .filter(|(config, _)| !matches!(config.params, ChannelTypeParams::RelayExit))
       .map(move |(config, health)| {
         let mut status = channel_status(config, health);
         if status.health.is_connected() {
@@ -788,7 +856,7 @@ impl SshManager {
       slots: slots.clone(),
       reverse_tasks: JoinSet::new(),
       metrics: metrics.clone(),
-      session_cancel,
+      session_cancel: session_cancel.clone(),
       channels: channel_names(configs),
       host: route.host.clone(),
       port: route.port,
@@ -812,6 +880,7 @@ impl SshManager {
       if matches!(
         &config.params,
         ChannelTypeParams::ForwardedTcpIp { .. }
+          | ChannelTypeParams::Relay { .. }
           | ChannelTypeParams::ReverseProxy { .. }
           | ChannelTypeParams::Stream {
             direction: Direction::RemoteToLocal,
@@ -847,8 +916,20 @@ impl SshManager {
     route_tx.send_replace(routes);
     drop(route_tx);
     let session = Arc::new(session);
+    let (requests, mut incoming) = tokio::sync::mpsc::channel::<ExitRequest>(MAX_SESSION_RELAYS);
+    let mut exit_tasks = JoinSet::new();
+    let mut serves_exit = false;
     let mut channel_tasks = JoinSet::new();
     for (index, (config, channel_health)) in configs.iter().zip(&health).enumerate() {
+      if matches!(config.params, ChannelTypeParams::RelayExit) {
+        serves_exit = true;
+        let mut state = channel_health.lock().unwrap_or_else(|e| e.into_inner());
+        state.live = Some(LiveExit {
+          requests: requests.clone(),
+          slots: slots.clone(),
+        });
+        state.transition(ChannelHealth::Connected, None);
+      }
       if let Some((listen, dest)) = direct_endpoints(&config.params) {
         match sockets
           .bind(&listen)
@@ -899,7 +980,7 @@ impl SshManager {
       }
     }
 
-    if active_reverse_forwards == 0 && channel_tasks.is_empty() {
+    if !serves_exit && active_reverse_forwards == 0 && channel_tasks.is_empty() {
       return Err(AppError::SshChannel(
         "No channels could be started on the shared SSH session".into(),
       ));
@@ -909,6 +990,21 @@ impl SshManager {
     tokio::pin!(probe);
     loop {
       tokio::select! {
+        Some(request) = incoming.recv(), if serves_exit => {
+          let session = session.clone();
+          let metrics = metrics.clone();
+          exit_tasks.spawn(request.serve(session,metrics));
+        }
+        Some(result) = exit_tasks.join_next(), if !exit_tasks.is_empty() => {
+          match result {
+            Ok(Ok(())) => {},
+            Ok(Err(error)) => {
+              metrics.disconnected(&error);
+              return established_session_outcome(error);
+            }
+            Err(error) => warn!(%error,"SSH relay task failed"),
+          }
+        }
         _ = &mut probe => unreachable!("probe runs for the session lifetime"),
         _ = cancel.cancelled() => {
           channel_tasks.shutdown().await;
@@ -960,7 +1056,7 @@ impl SshManager {
             }
             None => {}
           }
-          if active_reverse_forwards == 0 && channel_tasks.is_empty() {
+          if !serves_exit && active_reverse_forwards == 0 && channel_tasks.is_empty() {
             return Err(AppError::SshChannel(
               "No channels remain active on the shared SSH session".into(),
             ));
@@ -971,9 +1067,63 @@ impl SshManager {
   }
 }
 
+// The exit owns in-flight opens. Losing the entry must not release the
+// exit permit or discard a late SSH confirmation on a still-live session.
+#[derive(Clone)]
+struct LiveExit {
+  requests: tokio::sync::mpsc::Sender<ExitRequest>,
+  slots: Arc<Semaphore>,
+}
+
+impl LiveExit {
+  fn reserve(
+    &self,
+    entry: &Arc<Semaphore>,
+  ) -> std::result::Result<Option<tokio::sync::OwnedSemaphorePermit>, tokio::sync::TryAcquireError>
+  {
+    if Arc::ptr_eq(entry, &self.slots) {
+      return Ok(None);
+    }
+    self.slots.clone().try_acquire_owned().map(Some)
+  }
+}
+
+struct ExitRequest {
+  stream: russh::ChannelStream<client::Msg>,
+  route: DirectRoute,
+  entry_cancel: CancellationToken,
+  _entry_slot: tokio::sync::OwnedSemaphorePermit,
+  _exit_slot: Option<tokio::sync::OwnedSemaphorePermit>,
+  _active: metrics::ActiveRelay,
+}
+
+impl ExitRequest {
+  async fn serve(
+    self,
+    session: Arc<client::Handle<ClientHandler>>,
+    metrics: Metrics,
+  ) -> Result<()> {
+    if self.entry_cancel.is_cancelled() {
+      return Ok(());
+    }
+    relay_direct(
+      &session,
+      self.stream,
+      &self.route,
+      &metrics,
+      &self.entry_cancel,
+    )
+    .await
+  }
+}
+
 /// A snapshot must never combine a new health state with a previous bind.
 #[derive(Default, Clone)]
 struct ChannelRuntime {
+  via: Option<ChannelCell>,
+  exit_health: Option<ChannelHealth>,
+  dependents: Vec<std::sync::Weak<StdMutex<ChannelRuntime>>>,
+  live: Option<LiveExit>,
   health: ChannelHealth,
   listener: Option<Endpoint>,
   traffic: Traffic,
@@ -983,8 +1133,33 @@ struct ChannelRuntime {
 
 impl ChannelRuntime {
   fn transition(&mut self, health: ChannelHealth, listener: Option<Endpoint>) {
+    if !health.is_connected() {
+      self.live = None;
+    }
+    self.health = health;
+    self.listener = listener;
+    self.record();
+    // Only hidden exit cells have dependents. No entry takes the exit lock
+    // while holding its own, including when the routes share a session.
+    for entry in self.dependents.iter().filter_map(std::sync::Weak::upgrade) {
+      let mut state = entry.lock().unwrap_or_else(|e| e.into_inner());
+      state.exit_health = Some(self.health.clone());
+      state.record();
+    }
+  }
+
+  fn effective_health(&self) -> &ChannelHealth {
+    if self.health.is_connected() {
+      self.exit_health.as_ref().unwrap_or(&self.health)
+    } else {
+      &self.health
+    }
+  }
+
+  fn record(&mut self) {
+    let label = self.effective_health().label();
     const HISTORY: usize = 8;
-    if std::mem::discriminant(&self.health) != std::mem::discriminant(&health) {
+    if self.events.back().is_none_or(|event| event.health != label) {
       if self.events.len() == HISTORY {
         self.events.pop_front();
       }
@@ -993,11 +1168,9 @@ impl ChannelRuntime {
           .duration_since(std::time::UNIX_EPOCH)
           .unwrap_or_default()
           .as_secs(),
-        health: health.label().into(),
+        health: label.into(),
       });
     }
-    self.health = health;
-    self.listener = listener;
   }
 }
 
@@ -1045,6 +1218,16 @@ fn set_failed_unless_already(cell: &ChannelCell, error: &str) {
 
 fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus {
   let (direction, local, remote) = match &config.params {
+    ChannelTypeParams::Relay {
+      remote,
+      target,
+      via,
+    } => (
+      Direction::RemoteToLocal,
+      format!("{target} via {}", via.hostname),
+      remote.to_string(),
+    ),
+    ChannelTypeParams::RelayExit => unreachable!("no public status for exit sessions"),
     ChannelTypeParams::Stream {
       direction,
       local,
@@ -1081,15 +1264,26 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
       format!("{}:{}", remote_bind_host, remote_bind_port),
     ),
   };
-  let ChannelRuntime {
-    health,
-    listener,
-    traffic,
-    gateway,
-    events,
-  } = health.lock().unwrap_or_else(|e| e.into_inner()).clone();
+  let state = health.lock().unwrap_or_else(|e| e.into_inner());
+  let health = state.effective_health().clone();
+  let listener = if health.is_connected() {
+    state.listener.clone()
+  } else {
+    None
+  };
+  let traffic = state.traffic.clone();
+  let gateway = state.gateway.clone();
+  let events = state.events.clone();
+  drop(state);
   let (sent_bytes, received_bytes) = traffic.counts();
   ChannelStatus {
+    relay: match &config.params {
+      ChannelTypeParams::Relay { via, target, .. } => Some(crate::service::RelayStatus {
+        via_ssh: via.hostname.clone(),
+        target: target.clone(),
+      }),
+      _ => None,
+    },
     activity: ChannelActivity {
       gateway: matches!(
         config.params,
@@ -1109,7 +1303,10 @@ fn channel_status(config: &ChannelConfig, health: &ChannelCell) -> ChannelStatus
     hostname: config.hostname.clone(),
     direction,
     mode: match &config.params {
-      ChannelTypeParams::Stream { .. } | ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
+      ChannelTypeParams::Relay { .. }
+      | ChannelTypeParams::RelayExit
+      | ChannelTypeParams::Stream { .. }
+      | ChannelTypeParams::DirectTcpIp { .. } => ChannelMode::Tcp,
       ChannelTypeParams::ReverseProxy { mode, .. }
       | ChannelTypeParams::ForwardedTcpIp { mode, .. } => *mode,
     },
@@ -1138,6 +1335,15 @@ async fn register_reverse(
   cell: &ChannelCell,
 ) -> Result<RegisteredRoute> {
   let (remote, target) = match &config.params {
+    ChannelTypeParams::Relay { remote, target, .. } => {
+      let exit = cell
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .via
+        .clone()
+        .ok_or_else(|| AppError::Config("Missing relay exit".into()))?;
+      (remote.clone(), ReverseTarget::Relay(exit, target.clone()))
+    }
     ChannelTypeParams::Stream {
       direction: Direction::RemoteToLocal,
       local,
@@ -1815,9 +2021,10 @@ async fn run_direct_listener(
         let session = session.clone();
         let metrics = metrics.clone();
         let route = route.clone();
+        let cancel=cancel.clone();
         relays.spawn(async move {
           let _slot = slot;
-          relay_direct(&session, stream, &route, &metrics).await
+          relay_direct(&session, stream, &route, &metrics,&cancel).await
         });
       }
     }
@@ -1826,9 +2033,10 @@ async fn run_direct_listener(
 
 async fn relay_direct(
   session: &client::Handle<ClientHandler>,
-  mut stream: local::LocalStream,
+  mut stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
   route: &DirectRoute,
   metrics: &Metrics,
+  cancel: &CancellationToken,
 ) -> Result<()> {
   let DirectRoute {
     name,
@@ -1880,8 +2088,12 @@ async fn relay_direct(
   {
     let writer = channel.make_writer();
     let mut tunnel = traffic.track(tokio::io::join(channel.make_reader(), writer));
-    if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut tunnel).await {
-      debug!(channel = name, %error, "Direct relay ended");
+    tokio::select! {
+      biased;
+      _ = cancel.cancelled()=>{},
+      result = tokio::io::copy_bidirectional(&mut stream, &mut tunnel) => if let Err(error)=result {
+        debug!(channel = name, %error, "Direct relay ended");
+      }
     }
   }
   let _ = channel.close().await;
@@ -1891,6 +2103,21 @@ async fn relay_direct(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn relay_exit_limits_are_shared_with_direct_forwards() {
+    let slots = Arc::new(Semaphore::new(1));
+    let live = LiveExit {
+      slots: slots.clone(),
+      requests: tokio::sync::mpsc::channel(1).0,
+    };
+    let entry = Arc::new(Semaphore::new(1));
+    let permit = live.reserve(&entry).unwrap();
+    assert!(live.reserve(&entry).is_err());
+    assert!(live.reserve(&slots).unwrap().is_none());
+    drop(permit);
+    assert!(live.reserve(&entry).unwrap().is_some());
+  }
 
   #[tokio::test]
   async fn reverse_destination_connects_by_local_hostname() {

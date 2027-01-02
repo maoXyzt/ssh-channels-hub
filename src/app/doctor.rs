@@ -174,39 +174,49 @@ pub(super) async fn run(
   let tls = SessionGateways::default();
   let mut failures = 0;
   for (conn, channel) in config.active_channels().zip(&channels) {
-    let auth = if crate::ssh::check_auth_material(channel).await.is_ok() {
-      Check::new(
-        "auth",
-        Status::Pass,
-        "Local credential material available, no login attempted",
-      )
-    } else {
-      Check::failed(
-        "auth",
-        "Missing or unusable credential material",
-        diagnostic::AUTH,
-      )
-    };
-    let hop = channel
-      .proxy_jumps
-      .first()
-      .map(|h| (h.host.as_str(), h.port))
-      .unwrap_or((&channel.host, channel.port));
-    let network = match first_hops.get(&hop) {
-      Some(check) => *check,
-      None => {
-        let check = Check::probe("first_hop", limit, async {
-          TcpStream::connect(hop)
-            .await
-            .map(|_| "First SSH hop accepted TCP")
-            .map_err(|_| ("First SSH hop unreachable", diagnostic::FIRST_HOP))
-        })
-        .await;
-        first_hops.insert(hop, check);
-        check
+    let mut checks = Vec::new();
+    for (index, channel) in channel.routes().enumerate() {
+      let auth = if crate::ssh::check_auth_material(channel).await.is_ok() {
+        Check::new(
+          "auth",
+          Status::Pass,
+          "Local credential material available, no login attempted",
+        )
+      } else {
+        Check::failed(
+          "auth",
+          "Missing or unusable credential material",
+          diagnostic::AUTH,
+        )
+      };
+      let hop = channel
+        .proxy_jumps
+        .first()
+        .map(|h| (h.host.as_str(), h.port))
+        .unwrap_or((&channel.host, channel.port));
+      let network = match first_hops.get(&hop) {
+        Some(check) => *check,
+        None => {
+          let check = Check::probe("first_hop", limit, async {
+            TcpStream::connect(hop)
+              .await
+              .map(|_| "First SSH hop accepted TCP")
+              .map_err(|_| ("First SSH hop unreachable", diagnostic::FIRST_HOP))
+          })
+          .await;
+          first_hops.insert(hop, check);
+          check
+        }
+      };
+      let mut auth = auth;
+      let mut network = network;
+      if index != 0 {
+        auth.check = "via_auth";
+        network.check = "via_first_hop";
       }
-    };
-    let mut checks = vec![auth, network, listener(conn, live.as_mut(), limit).await];
+      checks.extend([auth, network]);
+    }
+    checks.push(listener(conn, live.as_mut(), limit).await);
     if conn.direction == Direction::RemoteToLocal
       && let Some(local) = &conn.local
     {
@@ -265,6 +275,7 @@ remote="80""#,
     let mut live = ServiceStatus {
       state: ServiceState::Running,
       channels: vec![ChannelStatus {
+        relay: None,
         activity: Default::default(),
         listener: Some(Endpoint::tcp(
           "127.0.0.1",

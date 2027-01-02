@@ -4,7 +4,7 @@
 
 **Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes verification commands and, where available, an OpenSSH equivalent.
 
-The short command `schub` requires v0.12.0 or newer. Grouping and toggling require v0.13.0. Before that release, build from source to try them. Inspect any example offline with `schub -c FILE list`.
+The short command `schub` requires v0.12.0 or newer. Grouping and toggling require v0.13.0. Inspect any example offline with `schub -c FILE list`.
 
 ## 1. Choose a configuration
 
@@ -19,6 +19,7 @@ The short command `schub` requires v0.12.0 or newer. Grouping and toggling requi
 | Keep HTTPS/WSS end to end | [https-passthrough.toml](https-passthrough.toml) | Server |
 | Use HTTP/WS to reach an HTTPS/WSS service | [http-gateway.toml](http-gateway.toml) | Server |
 | Reach a private website via a bastion | [proxy-jump.toml](proxy-jump.toml) | Local |
+| Access C from B through A | [ssh-relay.toml](ssh-relay.toml) | B |
 | Share a tunnel with trusted devices | [lan-sharing.toml](lan-sharing.toml) | LAN device |
 | Manage three tunnels across two servers | [multiple-channels.toml](multiple-channels.toml) | Local and server |
 | Tune retry delays | [reconnection.toml](reconnection.toml) | Local |
@@ -203,6 +204,20 @@ curl --noproxy '*' --connect-to api.internal.example:443:127.0.0.1:18443 https:/
 `http-gateway.toml` explicitly enables `mode = "http-gateway"`. The hub verifies the upstream certificate and sets Host and SNI. The server application sends plaintext to the loopback port. Use a trusted server with `GatewayPorts no` or `clientspecified`. Run `curl --noproxy '*' http://127.0.0.1:5443/health` on the server.
 
 ## 6. Bastions and LAN access
+
+### SSH relay through two servers
+
+Run a build with `via_ssh` support on A (v0.13.0 predates this feature). A must be able to log in to both SSH aliases. Verify both host keys first. B (`my-server`) must allow remote forwarding and respect loopback binds. C (`other-server`) must allow direct TCP forwarding. Other users on B may reach the listener. Check B’s `GatewayPorts` policy and the target service’s authentication.
+
+Start a test site on C from a directory containing only public test files with `python3 -m http.server 8080 --bind 127.0.0.1`. On A, run the following from the repository root.
+
+```sh
+schub -c examples/ssh-relay.toml validate
+schub -c examples/ssh-relay.toml start -D
+schub -c examples/ssh-relay.toml wait --channel web --timeout 30
+```
+
+On B run `curl --noproxy '*' http://127.0.0.1:18080/`. Expect C’s directory listing. On A run `schub -c examples/ssh-relay.toml stop`, then stop the test site on C.
 
 ### ProxyJump
 

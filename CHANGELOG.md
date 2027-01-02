@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+For reverse TCP relays, use `web = { R = "18080:8080", via_ssh = "other-server" }`
+under `[hosts.my-server]`. Both aliases must be available to the hub. Existing
+configurations keep their behavior. Rust callers constructing `ConnectionConfig`
+should set `via_ssh` and `target` to `None` for ordinary channels. Set `relay` to
+`None` in ordinary `ChannelStatus` literals and handle the new `Relay` and
+`RelayExit` variants of `ChannelTypeParams` and the `via_ssh` field on `Commands::Add`.
+
 ## [0.13.0] - 2027-01-02
 
 ### Upgrade notes
