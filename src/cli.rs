@@ -145,6 +145,38 @@ unparseable ports, and hosts that need a password but have no
     config: Option<PathBuf>,
   },
 
+  /// List configured channels without contacting the daemon.
+  List {
+    #[arg(long)]
+    json: bool,
+  },
+
+  /// Append a fixed forward to an existing configuration.
+  Add {
+    name: String,
+    /// SSH Host alias.
+    #[arg(long)]
+    host: String,
+    /// Local listener and remote destination.
+    #[arg(
+      short = 'L',
+      value_name = "[BIND:]PORT:HOST:PORT",
+      required_unless_present = "reverse",
+      conflicts_with = "reverse"
+    )]
+    local: Option<String>,
+    /// Remote listener and local destination.
+    #[arg(
+      short = 'R',
+      value_name = "[BIND:]PORT:HOST:PORT",
+      required_unless_present = "local"
+    )]
+    reverse: Option<String>,
+  },
+
+  /// Remove one uniquely named channel from the configuration.
+  Remove { name: String },
+
   /// Create a new configuration interactively, without overwriting files.
   Init {
     /// SSH config to read (defaults to ~/.ssh/config).

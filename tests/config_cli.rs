@@ -555,3 +555,138 @@ fn init_reprompts_for_occupied_socket() {
       .contains("occupied")
   );
 }
+
+#[test]
+fn channel_edits_preserve_unrelated_settings_and_list_offline() {
+  let dir = setup();
+  let path = dir.path().join("custom.toml");
+  let original =
+    "# keep this\nssh_config = 'hosts'\n[auth.demo]\npassword = 'never-list' # keep too\n";
+  fs::write(&path, original).unwrap();
+  let cmd = |args: &[&str]| run(&dir, &[&["-c", "custom.toml"][..], args].concat());
+  for (name, direction, spec) in [
+    ("db", "-L", "0:localhost:5432"),
+    ("web", "-R", "[::1]:8080:[::1]:3000"),
+  ] {
+    let out = cmd(&["add", name, "--host", "demo", direction, spec]);
+    assert!(out.status.success(), "{out:?}");
+  }
+  fs::remove_file(dir.path().join("hosts")).unwrap();
+  let output = cmd(&["list", "--json"]);
+  assert!(output.status.success(), "{output:?}");
+  assert!(!format!("{output:?}").contains("never-list"));
+  let rows: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(rows[0]["remote"], "localhost:5432");
+  assert_eq!(rows[1]["remote"], "[::1]:8080");
+  assert_eq!(rows[1]["local"], "[::1]:3000");
+  for name in ["db", "web"] {
+    let result = cmd(&["remove", name]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(fs::read_to_string(&path).unwrap().starts_with(original));
+  }
+  assert_eq!(
+    String::from_utf8(cmd(&["list", "--json"]).stdout)
+      .unwrap()
+      .trim(),
+    "[]"
+  );
+}
+
+#[test]
+fn failed_edits_leave_original_intact() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let channel = "[[channels]]\nname='db'\nhostname='demo'\ndirection='local->remote'\nlocal='1234'\nremote='80'\n";
+  let original = format!("ssh_config='hosts'\n{channel}");
+  fs::write(&path, &original).unwrap();
+  for args in [
+    &["remove", "missing"][..],
+    &["add", "db", "--host", "demo", "-L", "0:localhost:80"],
+    &["add", "new", "--host", "demo", "-L", "1234:localhost:80"],
+    &["add", "new", "--host", "missing", "-R", "0:localhost:80"],
+    &["add", "new", "--host", "demo", "-R", "0:localhost:0"],
+    &["add", "new", "--host", "demo", "-R", "[broken:80"],
+    &["add", "new", "--host", "demo", "-L", "0:x:1", "-R", "0:y:2"],
+  ] {
+    let result = run(&dir, args);
+    assert!(!result.status.success(), "{args:?} {result:?}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+  }
+  fs::write(
+    &path,
+    format!(
+      "{original}{}",
+      channel.replace("'db'", "' db '").replace("1234", "2345")
+    ),
+  )
+  .unwrap();
+  assert!(run(&dir, &["remove", "db"]).status.success());
+  assert!(fs::read_to_string(&path).unwrap().contains("' db '"));
+  let ambiguous = format!("{original}{channel}");
+  fs::write(&path, &ambiguous).unwrap();
+  assert!(!run(&dir, &["remove", "db"]).status.success());
+  assert_eq!(fs::read_to_string(&path).unwrap(), ambiguous);
+  fs::write(&path, "password='secret-marker").unwrap();
+  let result = run(&dir, &["list", "--json"]);
+  assert!(!result.status.success());
+  assert!(!format!("{result:?}").contains("secret-marker"));
+}
+
+#[cfg(unix)]
+#[test]
+fn channel_edits_refuse_links_and_locked_files() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let text = "ssh_config='hosts'\n";
+  fs::write(&path, text).unwrap();
+  let link = dir.path().join("link");
+  std::os::unix::fs::symlink(&path, &link).unwrap();
+  let add = |p: &str| {
+    run(
+      &dir,
+      &[
+        "-c",
+        p,
+        "add",
+        "db",
+        "--host",
+        "demo",
+        "-L",
+        "0:localhost:5432",
+      ],
+    )
+  };
+  assert!(!add("link").status.success());
+  let hard = dir.path().join("hard");
+  fs::hard_link(&path, &hard).unwrap();
+  assert!(!add("hard").status.success());
+  fs::remove_file(hard).unwrap();
+  use std::os::unix::fs::PermissionsExt;
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+  assert!(!add("config.toml").status.success());
+  fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+  let file = fs::File::open(&path).unwrap();
+  file.try_lock().unwrap();
+  assert!(!add("config.toml").status.success());
+  assert_eq!(fs::read_to_string(path).unwrap(), text);
+}
+
+#[test]
+fn remove_preserves_example_guidance_and_unrelated_tables() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  let original = include_str!("../config.example.toml");
+  fs::write(&path, original).unwrap();
+  let out = run(&dir, &["remove", "db-tunnel"]);
+  assert!(out.status.success(), "{out:?}");
+  let edited = fs::read_to_string(&path).unwrap();
+  assert!(edited.starts_with(original.split_once("[[channels]]").unwrap().0));
+  assert!(edited.contains("web-tunnel"));
+  assert!(!edited.contains("name      = \"db-tunnel\""));
+  let gateway = "[[channels]]\nname='a'\nhostname='demo'\nmode='http-gateway'\nlocal='https://localhost'\nremote='8080'\ndirection='remote->local'\n[channels.gateway_timeouts]\nconnect_secs=5\n";
+  let keep = "[web]\nport=8081\n";
+  fs::write(&path, format!("{gateway}{keep}")).unwrap();
+  let out = run(&dir, &["remove", "a"]);
+  assert!(out.status.success(), "{out:?}");
+  assert_eq!(fs::read_to_string(path).unwrap(), keep);
+}
