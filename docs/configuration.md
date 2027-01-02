@@ -460,6 +460,8 @@ ssh inner-db
 
 #### 4.8 Generate a scaffold
 
+For a guided setup, use `schub init -c project.toml`. It saves active channels and records a custom `--ssh-config` path. To change an existing file, see [editing channels](workflow.md#editing-channels).
+
 Generation refuses to overwrite existing files by default. Use `generate --force -o draft.toml` to replace a regular file. This replaces the entire file, including any credentials in it. The input SSH configuration, symbolic links and non-regular files are protected. If you use `--ssh-config FILE` for generation, set top-level `ssh_config` in the resulting TOML to use that file at runtime.
 
 ```bash
@@ -996,6 +998,8 @@ ssh inner-db
 ```
 
 #### 4.8 用 `generate` 生成脚手架
+
+用 `schub init -c project.toml` 交互创建可用的通道配置。向导会保存自定义的 `--ssh-config` 路径。修改已有配置见[编辑通道](workflow.md#编辑通道)。
 
 生成命令默认拒绝覆盖已有文件。`generate --force -o draft.toml` 可替换普通文件，原有内容（包括凭据）都会丢失。输入 SSH 配置、符号链接及非普通文件受保护。生成时若使用 `--ssh-config FILE`，请在生成的 TOML 顶层设置 `ssh_config`，让启动时读取同一个 SSH 配置。
 

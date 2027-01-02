@@ -37,6 +37,8 @@ If the host has no `IdentityFile` or the key is encrypted, see
 
 #### 1.2 Configure `config.toml`
 
+With v0.12.0, run `schub init -c config.toml`, select `remote-server` and enter `web-service-tunnel`. Choose local forwarding, then enter `18080` and `8080`. Decline adding another channel and starting the daemon. The equivalent manual configuration follows.
+
 ```toml
 [[channels]]
 name      = "web-service-tunnel"
@@ -425,28 +427,17 @@ Connected confirms listener setup. Check the service with a real request. Shared
 
 #### 5.1 One-time status
 
-```bash
-ssh-channels-hub status
+```sh
+schub status
+schub status --failed
+schub status web-service-tunnel
+schub status --verbose
+schub status --json --require-all
 ```
 
-Example with session details omitted:
+Replace the name from section 1 with your own. Use `--failed` to find failed or reconnecting channels and degraded gateways. A name expands one channel, while `--verbose` expands all. Scripts should read JSON. Filters leave `ready` and `--require-all` service-wide.
 
-```text
-Service Status
-  State:         Running
-  Channels:      2/3 connected
-  Config:        /Users/me/.config/ssh-channels-hub/config.toml
-  PID:           34218
-
-  Channels (3):
-  db        L->R 127.0.0.1:3306 -> db.internal:3306    Connected
-  redis     L->R 127.0.0.1:6379 -> redis.internal:6379 Reconnecting #3
-      io error: connection refused (os error 61)
-  web       L->R 127.0.0.1:8080 -> web.internal:80     Connected
-```
-
-The aggregate row and failed channels are color-coded, and the latest error is
-shown below the affected channel.
+Compare the saved configuration in `schub list` with the live service in `schub status`. Run `schub doctor --json` and inspect each failed check’s `advice.code`. For `PORT_IN_USE`, choose another port or set the local listener to `0` and run `schub port web-service-tunnel` after connection.
 
 #### 5.2 Watch mode
 
@@ -513,6 +504,8 @@ Host remote-server
 如果该 host 没有 `IdentityFile`(密码登录)，或者 `IdentityFile` 受 passphrase 保护，见 [§1.4 密码与 passphrase](#14-密码与-passphrase)。
 
 #### 1.2 配置 `config.toml`
+
+使用 v0.12.0 的 `schub init -c config.toml`，选择 `remote-server`，输入 `web-service-tunnel`，选择本地转发，依次输入 `18080`、`8080`。先不添加其他通道，也不启动。以下是等效的手写配置。
 
 ```toml
 [[channels]]
@@ -875,27 +868,17 @@ Connected 表示监听已就绪。目标应用仍需实际请求验证。同一�
 
 #### 5.1 一次性查看
 
-```bash
-ssh-channels-hub status
+```sh
+schub status
+schub status --failed
+schub status web-service-tunnel
+schub status --verbose
+schub status --json --require-all
 ```
 
-典型输出:
+上面的名称来自第 1 节，请替换为实际通道名。`--failed` 只显示失败、重连中或网关降级的通道。指定名称可查看单条通道详情，`--verbose` 展开全部通道。脚本请读取 JSON，筛选不会改变全局 `ready` 和 `--require-all`。
 
-```text
-📋  Service Status
-  State:         ● Running
-  Channels:      2/3 connected
-  Config:        /Users/me/.config/ssh-channels-hub/config.toml
-  PID:           34218
-
-  Channels (3):
-  • db        L→R 127.0.0.1:3306 → db.internal:3306    ● Connected
-  • redis     L→R 127.0.0.1:6379 → redis.internal:6379 ● Reconnecting #3
-      ↳ io error: connection refused (os error 61)
-  • web       L→R 127.0.0.1:8080 → web.internal:80     ● Connected
-```
-
-聚合行 `2/3 connected` 全绿 / 部分黄 / 全红会用颜色区分；失败的 channel 会在第二行 dim 显示最近一次失败原因，免去翻 `--debug` 日志的麻烦。
+排查时先比较 `schub list` 的文件内容与运行中的 `schub status`。运行 `schub doctor --json` 查看失败检查项的 `advice.code`。例如出现 `PORT_IN_USE` 时，改用空闲端口或把本地监听设为 `0`，连接后用 `schub port web-service-tunnel` 查询端口。
 
 #### 5.2 常驻监控
 

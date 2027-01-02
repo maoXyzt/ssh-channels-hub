@@ -9,6 +9,8 @@ For an overview and quick start, see the [README](../README.md) or
 
 ### User documentation
 
+- [Create a configuration](workflow.md#init) · [Edit channels](workflow.md#editing-channels) · [Diagnostic codes](troubleshooting.md#diagnostic-codes)
+
 - [First tunnel and example catalog](../examples/README.md) — run a local site and reach it from a server
 - [Usage guide](./HowToUse.md) — TCP and Unix sockets, reverse proxies, jump hosts and monitoring
 - [Configuration reference](./configuration.md): fields, examples, and errors
@@ -41,6 +43,8 @@ See also [config.example.toml](../config.example.toml) and
 项目概览和快速开始见 [README](../README.md) / [中文 README](../README-zh.md)。
 
 ### 用户文档
+
+- [创建配置](workflow.md#init-1) · [编辑通道](workflow.md#编辑通道) · [诊断码](troubleshooting.md#诊断码)
 
 - [第一条隧道与示例目录](../examples/README-zh.md) — 从远端访问本机临时网站
 - [使用教程](./HowToUse.md#中文) — TCP 与 Unix Socket、反向代理、跳板机和监控

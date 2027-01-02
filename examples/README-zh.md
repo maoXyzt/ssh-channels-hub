@@ -4,6 +4,8 @@
 
 **本机**运行 SSH Channels Hub，**远端**是 SSH 服务器。箭头从发起连接的应用指向目标。每份 TOML 可独立使用，文件头列有验证命令，有等效 OpenSSH 命令时也会列出。
 
+以下命令使用 v0.12.0 的 `schub`。发版前请从源码构建，将 `target/release` 加入 PATH。用 `schub -c 文件名 list` 检查任意示例，无需 SSH 登录。
+
 ## 1. 快速选择
 
 | 需求 | 配置文件 | 在哪里验证 |
@@ -50,8 +52,10 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
 按实际情况修改副本中的主机别名和端口，再校验并启动。保持前台进程运行。
 
 ```sh
-ssh-channels-hub validate my-tunnel.toml
-ssh-channels-hub start -c my-tunnel.toml
+schub -c my-tunnel.toml list
+schub -c my-tunnel.toml validate
+schub -c my-tunnel.toml doctor
+schub -c my-tunnel.toml start
 ```
 
 **远端终端。** 在 `my-server` 上执行以下命令。看到 `Tunnel OK` 或已有站点的内容，说明请求已到达本机。
@@ -62,12 +66,13 @@ curl --noproxy '*' http://127.0.0.1:18080/
 
 **验证后停止。** 在终端 B 按 Ctrl+C，再停止终端 A 的临时站点。试用其他示例时，换掉复制命令中的文件名，按下文选择验证位置和命令。
 
-**后台运行。** 先停止前台实例。同目录下不同配置文件可同时运行，注意避免监听地址冲突。用同一份配置管理后台进程。
+**后台运行。** 先停止前台实例。测试实际请求时，保留或重新启动本地站点。同目录下不同配置文件可同时运行，注意避免监听地址冲突。用同一份配置管理后台进程。
 
 ```sh
-ssh-channels-hub start -D -c my-tunnel.toml
-ssh-channels-hub status -c my-tunnel.toml
-ssh-channels-hub stop -c my-tunnel.toml
+schub -c my-tunnel.toml start -D
+schub -c my-tunnel.toml wait --channel dev-site
+schub -c my-tunnel.toml status dev-site
+schub -c my-tunnel.toml stop
 ```
 
 ## 3. 基础端口转发

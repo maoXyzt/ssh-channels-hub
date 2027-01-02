@@ -5,6 +5,8 @@
 # OpenSSH equivalent (run one command per tunnel):
 #   ssh -NT -L 127.0.0.1:15432:127.0.0.1:5432 my-server
 #
+# To add this channel to a separate existing configuration, run
+#   schub -c project.toml add postgres --host my-server -L 15432:127.0.0.1:5432
 # Start locally: ssh-channels-hub start -c examples/local-forward.toml
 # Local: psql -h 127.0.0.1 -p 15432 -U postgres
 

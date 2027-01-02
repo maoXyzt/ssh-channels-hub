@@ -4,6 +4,8 @@
 
 **Local** means the machine running SSH Channels Hub. **Server** means the SSH server. Arrows run from the requesting application to its destination. Each TOML file stands alone and includes verification commands and, where available, an OpenSSH equivalent.
 
+These examples use `schub` from v0.12.0. Before release build from source and put `target/release` on PATH. Inspect any example offline with `schub -c FILE list`.
+
 ## 1. Choose a configuration
 
 | Goal | File | Where to test |
@@ -50,8 +52,10 @@ python3 -m http.server 3000 --bind 127.0.0.1 --directory "$site"
 Adjust the SSH alias and ports in the copy, then validate and start it. Keep the foreground process running.
 
 ```sh
-ssh-channels-hub validate my-tunnel.toml
-ssh-channels-hub start -c my-tunnel.toml
+schub -c my-tunnel.toml list
+schub -c my-tunnel.toml validate
+schub -c my-tunnel.toml doctor
+schub -c my-tunnel.toml start
 ```
 
 **Server terminal.** Run this on `my-server`. Expect `Tunnel OK` or the contents of your existing site.
@@ -62,12 +66,13 @@ curl --noproxy '*' http://127.0.0.1:18080/
 
 **Stop after testing.** Press Ctrl+C in terminal B, then stop the temporary site in terminal A. For another example, change the filename in the copy command and use the corresponding check below.
 
-**Daemon mode.** Stop the foreground instance first. Concurrent instances can share a directory with distinct config filenames and nonconflicting listeners. Use the same config path throughout.
+**Daemon mode.** Stop the foreground instance first. Keep the local site running or restart it before testing requests. Concurrent instances can share a directory with distinct config filenames and nonconflicting listeners. Use the same config path throughout.
 
 ```sh
-ssh-channels-hub start -D -c my-tunnel.toml
-ssh-channels-hub status -c my-tunnel.toml
-ssh-channels-hub stop -c my-tunnel.toml
+schub -c my-tunnel.toml start -D
+schub -c my-tunnel.toml wait --channel dev-site
+schub -c my-tunnel.toml status dev-site
+schub -c my-tunnel.toml stop
 ```
 
 ## 3. Forward a fixed port

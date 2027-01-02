@@ -33,6 +33,8 @@ Run directly with `uvx` (recommended, no installation required):
 uvx ssh-channels-hub --help
 ```
 
+The short command `schub` is available from v0.12.0. Until release, build from source to try the new commands. Once published, use `uvx --from ssh-channels-hub schub --help`. Bare `uvx schub` looks up a different package name.
+
 Or install it with `pip` inside an activated virtual environment:
 
 ```bash
@@ -40,7 +42,7 @@ pip install ssh-channels-hub
 ssh-channels-hub --help
 ```
 
-The wheel installs the same `ssh-channels-hub` binary on Linux x86_64, macOS ARM64, and Windows x86_64; it does not run through Python.
+The v0.12.0 wheel installs both native commands on Linux x86_64, macOS ARM64 and Windows x86_64.
 
 If you already have a Rust/Cargo toolchain, you can also install with:
 
@@ -57,6 +59,8 @@ cd ssh-channels-hub
 cargo build --release --locked           # binary at target/release/ssh-channels-hub (or .exe on Windows)
 ```
 
+For the following steps, add the absolute path of the build’s `target/release` directory to PATH. Check `schub --version` in the terminal you will use.
+
 **2. Have the host in** `~/.ssh/config`
 
 ```
@@ -68,7 +72,11 @@ Host my-db
 
 Before starting, run `ssh my-db`. Compare the fingerprint with a trusted source before accepting the key. The hub rejects unknown or changed host keys.
 
-**3. Write** `config.toml` in the current directory:
+**3. Create your first channel**
+
+In a new directory run `schub init -c config.toml`. Select `my-db`, name the channel `db`, choose local forwarding (1) and enter `3306` for both ports. Decline adding another channel and starting the daemon. Run `schub list` to check the direction and ports.
+
+Alternatively, write this equivalent `config.toml` by hand.
 
 ```toml
 [[channels]]
@@ -85,6 +93,7 @@ These commands assume an installed CLI. With uvx, use `uvx ssh-channels-hub` or 
 
 ```bash
 ssh-channels-hub validate config.toml
+ssh-channels-hub doctor -c config.toml
 ssh-channels-hub start -c config.toml
 ```
 
