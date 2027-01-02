@@ -544,11 +544,12 @@ async fn select_ipc_listener(
   mut listener: TcpListener,
   reserved: &HashSet<u16>,
 ) -> AnyhowResult<TcpListener> {
+  const MAX_IPC_RETRIES: usize = 32;
   // Keep rejected sockets until selection completes so the OS cannot repeat a port.
   let mut rejected = Vec::new();
   while reserved.contains(&listener.local_addr()?.port()) {
     anyhow::ensure!(
-      rejected.len() < 32,
+      rejected.len() < MAX_IPC_RETRIES,
       "Could not allocate an IPC port distinct from configured listeners"
     );
     rejected.push(listener);
@@ -1543,6 +1544,14 @@ mod tests {
     assert_eq!(reserved, HashSet::from([port, 443]));
     let selected = select_ipc_listener(first, &reserved).await.unwrap();
     assert!(!reserved.contains(&selected.local_addr().unwrap().port()));
+  }
+
+  #[tokio::test]
+  async fn ipc_selection_fails_when_every_port_is_reserved() {
+    let first = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reserved = (1..=u16::MAX).collect();
+    let error = select_ipc_listener(first, &reserved).await.unwrap_err();
+    assert!(error.to_string().contains("Could not allocate an IPC port"));
   }
 
   fn ch(name: &str, health: ChannelHealth) -> ChannelStatus {
