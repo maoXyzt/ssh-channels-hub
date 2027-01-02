@@ -109,9 +109,9 @@ impl Input {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RawChannel {
-  name: String,
+  name: Option<String>,
   #[serde(alias = "host")]
-  hostname: String,
+  hostname: Option<String>,
   direction: Option<Direction>,
   mode: Option<ChannelMode>,
   local: Option<Input>,
@@ -142,6 +142,8 @@ impl RawChannel {
       http,
       mixed,
     } = self;
+    let name = name.ok_or_else(|| invalid("missing field `name`"))?;
+    let hostname = hostname.ok_or_else(|| invalid("missing field `hostname`"))?;
     let count = [&forward, &reverse, &socks5, &http, &mixed]
       .iter()
       .filter(|v| v.is_some())
@@ -217,5 +219,59 @@ impl TryFrom<RawChannel> for ConnectionConfig {
   type Error = AppError;
   fn try_from(raw: RawChannel) -> Result<Self> {
     raw.normalize()
+  }
+}
+
+// Keep the legacy channel array first, then each host and its channels in source order.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub(super) struct RawApp {
+  ssh_config: Option<std::path::PathBuf>,
+  channels: Vec<ConnectionConfig>,
+  hosts: indexmap::IndexMap<String, indexmap::IndexMap<String, RawChannel>>,
+  auth: std::collections::HashMap<String, super::AuthOverride>,
+  reconnection: super::ReconnectionConfig,
+  web: super::WebConfig,
+}
+
+impl TryFrom<RawApp> for super::AppConfig {
+  type Error = AppError;
+  fn try_from(raw: RawApp) -> Result<Self> {
+    let mut channels = raw.channels;
+    if !raw.hosts.is_empty() {
+      let mut names = std::collections::HashSet::new();
+      for c in &channels {
+        require(
+          names.insert(c.name.trim().to_owned()),
+          "Duplicate channel name in grouped configuration",
+        )?;
+      }
+      for (host, group) in raw.hosts {
+        require(!host.trim().is_empty(), "Missing SSH host alias")?;
+        for (name, mut entry) in group {
+          require(
+            !name.trim().is_empty() && name.trim() == name && !name.chars().any(char::is_control),
+            "Invalid grouped channel name",
+          )?;
+          if !names.insert(name.clone()) {
+            return Err(invalid(&format!("Duplicate channel name {name:?}")));
+          }
+          require(
+            entry.name.is_none() && entry.hostname.is_none(),
+            "Grouped channels inherit both name and SSH host from the table keys",
+          )?;
+          entry.name = Some(name);
+          entry.hostname = Some(host.clone());
+          channels.push(entry.normalize()?);
+        }
+      }
+    }
+    Ok(Self {
+      ssh_config: raw.ssh_config,
+      channels,
+      auth: raw.auth,
+      reconnection: raw.reconnection,
+      web: raw.web,
+    })
   }
 }

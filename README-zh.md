@@ -114,7 +114,15 @@ ssh-channels-hub start -c config.toml
 
 ## 配置
 
-从 v0.13.0 起，`[[channels]]` 可以用 `host = "prod"` 和 `L = "auto:5432"` 创建动态本地监听。反向转发可用 `R = "8080:3000"`。详见[配置简写](docs/workflow.md#配置简写)。
+v0.13.0 支持按 SSH 别名分组。使用 `schub config expand` 或 `schub config expand --json` 离线查看完整字段，输出省略认证覆盖配置。
+
+```toml
+[hosts.my-server]
+db = { L = "auto:5432" }
+preview = { R = "8080:3000" }
+```
+
+从 v0.13.0 起，`[[channels]]` 可以用 `host = "my-server"` 和 `L = "auto:5432"` 创建动态本地监听。反向转发可用 `R = "8080:3000"`。详见[配置简写](docs/workflow.md#配置简写)。
 
 `config.toml` 的默认查找顺序如下（第一个存在的文件生效）：
 

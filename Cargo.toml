@@ -38,7 +38,7 @@ rand = "0.10.5"
 backon = "1.7.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
-toml = "1.2.3"
+toml = { version = "1.2.3", features = ["preserve_order"] }
 dirs = "7.0.0"
 owo-colors = { version = "4.4.2", features = ["supports-colors"] }
 bytes = "1.12.2"
@@ -54,6 +54,7 @@ same-file = "1.0.6"
 sha2 = "0.11.3"
 unicode-width = "0.2"
 toml_edit = "0.25.22"
+indexmap = { version = "2.15.0", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.4", features = ["fs", "user"] }

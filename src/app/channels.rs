@@ -7,7 +7,7 @@ use std::{
   io::{Read, Seek, Write},
   path::Path,
 };
-use toml_edit::{Document, Item};
+use toml_edit::{Document, InlineTable, Item, Table};
 
 fn parse(contents: &str) -> Result<AppConfig> {
   toml::from_str(contents).map_err(|_| {
@@ -45,7 +45,7 @@ pub(super) fn forward(
   hostname: String,
   local: Option<String>,
   reverse: Option<String>,
-) -> Result<ConnectionConfig> {
+) -> Result<(ConnectionConfig, String)> {
   ensure!(
     !name.trim().is_empty() && name == name.trim() && !name.chars().any(char::is_control),
     "Invalid channel name"
@@ -56,15 +56,57 @@ pub(super) fn forward(
     _ => bail!("Specify either -L or -R"),
   };
   let (local, remote) = crate::config::forward_endpoints(direction, &spec)?;
-  Ok(ConnectionConfig {
-    name,
-    hostname,
-    direction,
-    mode: ChannelMode::Tcp,
-    local: Some(local),
-    remote,
-    gateway_timeouts: None,
-  })
+  Ok((
+    ConnectionConfig {
+      name,
+      hostname,
+      direction,
+      mode: ChannelMode::Tcp,
+      local: Some(local),
+      remote,
+      gateway_timeouts: None,
+    },
+    spec,
+  ))
+}
+
+fn add_grouped(doc: Document<&str>, channel: &ConnectionConfig, spec: &str) -> Result<String> {
+  let mut edited = doc.into_mut();
+  let hosts = edited
+    .get_mut("hosts")
+    .and_then(Item::as_table_mut)
+    .context("Edit inline host containers manually")?;
+  let group = hosts
+    .entry(&channel.hostname)
+    .or_insert(Item::Table(Table::new()))
+    .as_table_mut()
+    .context("Edit inline host containers manually")?;
+  let key = match channel.direction {
+    Direction::LocalToRemote => "L",
+    Direction::RemoteToLocal => "R",
+  };
+  let item = if group.is_implicit() && !group.is_empty() {
+    let mut nested = Table::new();
+    nested.insert(key, toml_edit::value(spec));
+    Item::Table(nested)
+  } else {
+    let mut inline = InlineTable::new();
+    inline.insert(key, spec.into());
+    toml_edit::value(inline)
+  };
+  ensure!(
+    group.insert(&channel.name, item).is_none(),
+    "Duplicate channel name"
+  );
+  Ok(edited.to_string())
+}
+
+fn line_range(source: &str, start: usize, end: usize) -> std::ops::Range<usize> {
+  let left = source[..start].rfind('\n').map_or(0, |i| i + 1);
+  let right = source[end..]
+    .find('\n')
+    .map_or(source.len(), |i| end + i + 1);
+  left..right
 }
 
 // Remove only headers and assignments. Standalone comments may document the
@@ -75,11 +117,7 @@ fn channel_lines(
   lines: &mut Vec<std::ops::Range<usize>>,
 ) -> Result<()> {
   let mut record = |start: usize, end: usize| {
-    let left = source[..start].rfind('\n').map_or(0, |i| i + 1);
-    let right = source[end..]
-      .find('\n')
-      .map_or(source.len(), |i| end + i + 1);
-    lines.push(left..right);
+    lines.push(line_range(source, start, end));
   };
   if !table.is_implicit() {
     let start = table.span().context("Missing table location")?.start;
@@ -103,7 +141,7 @@ fn channel_lines(
   Ok(())
 }
 
-fn update(original: &str, name: &str, add: Option<&ConnectionConfig>) -> Result<String> {
+fn update(original: &str, name: &str, add: Option<(&ConnectionConfig, &str)>) -> Result<String> {
   let config = parse(original)?;
   let mut matches = config.channels.iter().enumerate().filter(|(_, c)| {
     if add.is_some() {
@@ -113,35 +151,66 @@ fn update(original: &str, name: &str, add: Option<&ConnectionConfig>) -> Result<
     }
   });
   let doc = Document::parse(original).map_err(|_| anyhow::anyhow!("Invalid TOML configuration"))?;
-  if let Some(channel) = add {
+  if let Some((channel, spec)) = add {
     ensure!(matches.next().is_none(), "Duplicate channel name");
     ensure!(
       doc.get("channels").is_none_or(Item::is_array_of_tables),
       "Editing requires [[channels]] tables"
     );
-    let text = format!("{original}\n[[channels]]\n{}", toml::to_string(channel)?);
+    let text = if doc.contains_key("hosts") {
+      add_grouped(doc, channel, spec)?
+    } else {
+      format!("{original}\n[[channels]]\n{}", toml::to_string(channel)?)
+    };
     super::init::validate(&parse(&text)?)?;
     Ok(text)
   } else {
-    let (index, _) = matches.next().context("Channel not found")?;
+    let (index, selected) = matches.next().context("Channel not found")?;
     ensure!(
       matches.next().is_none(),
       "Expected one exact, unique channel name"
     );
-    let tables = doc
-      .get("channels")
-      .and_then(Item::as_array_of_tables)
-      .context("Editing requires [[channels]] tables")?;
     let mut lines = Vec::new();
-    channel_lines(
-      tables.get(index).context("Missing channel table")?,
-      original,
-      &mut lines,
-    )?;
+    if let Some(group) = doc
+      .get("hosts")
+      .and_then(|h| h.get(&selected.hostname))
+      .filter(|g| g.get(name).is_some())
+    {
+      let group = group
+        .as_table()
+        .context("Edit inline host containers manually")?;
+      let item = group.get(name).context("Missing channel")?;
+      if let Some(table) = item.as_table() {
+        channel_lines(table, original, &mut lines)?;
+      } else {
+        let start = group
+          .key(name)
+          .and_then(|k| k.span())
+          .context("Missing channel key")?
+          .start;
+        let end = item.span().context("Missing channel value")?.end;
+        lines.push(line_range(original, start, end));
+      }
+    } else {
+      let table = doc
+        .get("channels")
+        .and_then(Item::as_array_of_tables)
+        .and_then(|tables| tables.get(index))
+        .context("Editing requires [[channels]] tables")?;
+      channel_lines(table, original, &mut lines)?;
+    }
     lines.sort_by_key(|r| r.start);
     let mut text = original.to_owned();
     for range in lines.into_iter().rev() {
       text.replace_range(range, "");
+    }
+    // Removing the last nested table also removes its implicit parents.
+    if doc.contains_key("hosts")
+      && !Document::parse(text.as_str())
+        .map_err(|_| anyhow::anyhow!("Invalid edited configuration"))?
+        .contains_key("hosts")
+    {
+      text.push_str("\n[hosts]\n");
     }
     let edited = parse(&text)?;
     ensure!(
@@ -153,7 +222,7 @@ fn update(original: &str, name: &str, add: Option<&ConnectionConfig>) -> Result<
   }
 }
 
-pub(super) fn edit(path: &Path, name: &str, add: Option<&ConnectionConfig>) -> Result<()> {
+pub(super) fn edit(path: &Path, name: &str, add: Option<(&ConnectionConfig, &str)>) -> Result<()> {
   let meta = fs::symlink_metadata(path).context("Open existing configuration")?;
   ensure!(
     meta.is_file() && !meta.permissions().readonly(),
@@ -189,5 +258,34 @@ pub(super) fn edit(path: &Path, name: &str, add: Option<&ConnectionConfig>) -> R
     "Updated {}. Restart a running instance with the same -c option to apply changes.",
     path.display()
   );
+  Ok(())
+}
+
+// Explicit allowlist so credentials cannot appear in either output format.
+#[derive(serde::Serialize)]
+struct Expanded {
+  ssh_config: Option<std::path::PathBuf>,
+  channels: Vec<ConnectionConfig>,
+  reconnection: crate::config::ReconnectionConfig,
+  web: crate::config::WebConfig,
+}
+
+pub(super) fn expand(path: &Path, json: bool) -> Result<()> {
+  let config = parse(&fs::read_to_string(path).context("Read configuration")?)?;
+  for channel in &config.channels {
+    channel.validate()?;
+  }
+  config.checked_web_port()?;
+  let output = Expanded {
+    ssh_config: config.ssh_config,
+    channels: config.channels,
+    reconnection: config.reconnection,
+    web: config.web,
+  };
+  if json {
+    println!("{}", serde_json::to_string_pretty(&output)?)
+  } else {
+    print!("{}", toml::to_string_pretty(&output)?)
+  }
   Ok(())
 }

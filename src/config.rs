@@ -447,6 +447,7 @@ pub struct AuthOverride {
 /// - reconnection policy
 /// - local Web status page settings
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(try_from = "shorthand::RawApp")]
 pub struct AppConfig {
   /// Optional override for the SSH config file path. None → `~/.ssh/config`.
   #[serde(default)]
