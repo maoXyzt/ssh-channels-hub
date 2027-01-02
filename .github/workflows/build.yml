@@ -171,16 +171,32 @@ jobs:
           tar czf ${{ matrix.archive }} \
             -C target/${{ matrix.target }}/release \
             ssh-channels-hub
-          shasum -a 256 ${{ matrix.archive }} > ${{ matrix.archive }}.sha256
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
           Compress-Archive -Path target/${{ matrix.target }}/release/ssh-channels-hub.exe `
             -DestinationPath ${{ matrix.archive }}
-          Get-FileHash -Algorithm SHA256 ${{ matrix.archive }} | `
-            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } | `
-            Out-File -Encoding ascii ${{ matrix.archive }}.sha256
+
+      # PowerShell Out-File emits CRLF on Windows. A macOS shasum reader
+      # treats the CR as part of the archive name, so write LF everywhere.
+      - name: Create and verify portable checksums
+        shell: bash
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            checksum=(shasum -a 256)
+          else
+            checksum=(sha256sum)
+          fi
+          "${checksum[@]}" "$ARCHIVE" > "$ARCHIVE.sha256"
+          if grep -q $'\r' "$ARCHIVE.sha256"; then
+            echo "::error::Checksum file contains a carriage return"
+            exit 1
+          fi
+          "${checksum[@]}" -c "$ARCHIVE.sha256"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
