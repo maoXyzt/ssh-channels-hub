@@ -136,6 +136,11 @@ cargo publish --dry-run --locked --registry crates-io
 CI runs this check for pull requests and manual dispatches. Ordinary branch
 pushes skip it; release tag pushes run the actual publish job.
 
+On pull requests the macOS and Windows build jobs also validate their
+wheels, so each platform queues once. Linux runs the manylinux wheel build
+separately. Tags and manual runs keep three independent wheel jobs with
+artifact uploads. A failed release wheel can be retried on its own.
+
 ### 4. Release procedure
 
 #### 4.1 Switch to the release branch
@@ -361,6 +366,8 @@ cargo publish --dry-run --locked --registry crates-io
 ```
 
 CI 会在 PR 和手动触发时执行这项检查。普通分支 push 会跳过；release tag push 会执行实际发布。
+
+PR 的 macOS 和 Windows 构建任务同时验证对应平台的 wheel，每个平台只排队一次。Linux 的 manylinux wheel 单独构建。标签和手动触发仍使用三个独立的 wheel 任务并上传产物，发布时可单独重试失败的 wheel。
 
 ### 4. 发版流程
 
