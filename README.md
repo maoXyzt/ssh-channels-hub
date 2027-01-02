@@ -245,6 +245,7 @@ schub completions powershell | Out-String | Invoke-Expression
 | `port NAME` | Print the live TCP listener port. Set the listening endpoint to `127.0.0.1:0` for allocation and query again after reconnecting. |
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
 | Diagnostic help | See [error codes and fixes](docs/troubleshooting.md#diagnostic-codes). |
+| `init [--ssh-config FILE]` | Create a new file interactively. Use `-c FILE` to choose its path. |
 | `doctor [--json] [--timeout 5]` | Check configuration, credentials locally, first-hop TCP, listeners and fixed local upstreams. [Probe scope](docs/workflow.md#doctor) |
 | `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |
 | `generate -o draft.toml` | Write commented templates from SSH aliases. Use `--force` to replace an existing regular file. |

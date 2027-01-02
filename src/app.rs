@@ -1,6 +1,7 @@
 use crate::diagnostic::{self, Advice};
 mod daemon;
 mod doctor;
+mod init;
 use crate::{cli, config, host_check, port_check, service, ssh_config, ui, web};
 use anyhow::{Context as AnyhowContext, Result as AnyhowResult};
 use clap::{CommandFactory, FromArgMatches};
@@ -116,6 +117,12 @@ async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
       let result =
         handle_validate(&config.unwrap_or(config_path), strict, json, &mut report).map(|_| ());
       report.finish(result, json)?;
+    }
+    Commands::Init { ssh_config } => {
+      let output = config_path.clone();
+      if tokio::task::spawn_blocking(move || init::run(output, ssh_config)).await?? {
+        handle_start(config_path, true, cli.debug).await?;
+      }
     }
     Commands::Generate {
       ssh_config,

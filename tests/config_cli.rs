@@ -463,3 +463,95 @@ remote="5432"
       .contains("ambiguous channel name")
   );
 }
+
+fn wizard(dir: &TempDir, input: &str) -> Output {
+  use std::{io::Write, process::Stdio};
+  let mut child = Command::new(env!("CARGO_BIN_EXE_schub"))
+    .current_dir(dir.path())
+    .args(["-c", "new.toml", "init", "--ssh-config", "hosts"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  if !input.is_empty() {
+    child
+      .stdin
+      .take()
+      .unwrap()
+      .write_all(input.as_bytes())
+      .unwrap();
+  }
+  child.wait_with_output().unwrap()
+}
+
+#[test]
+fn init_checks_ports_and_round_trips_multiple_modes() {
+  let dir = setup();
+  let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+  let result = wizard(
+    &dir,
+    &format!(
+      "1\ndb\n1\n{}\n0\nuser:secret-marker@example.org:22\n5432\ny\n1\ndb\nweb\n2\n8080\n3000\ny\n1\ntls\n3\n9000\nhttps://localhost:443\ny\n1\nproxy\n4\n0.0.0.0:1080\n1080\nn\nn\n",
+      busy.local_addr().unwrap().port()
+    ),
+  );
+  assert!(result.status.success(), "{result:?}");
+  assert!(String::from_utf8_lossy(&result.stdout).contains("Cannot bind"));
+  let path = dir.path().join("new.toml");
+  let contents = fs::read_to_string(&path).unwrap();
+  let config: toml::Value = toml::from_str(&contents).unwrap();
+  let rows = config["channels"].as_array().unwrap();
+  assert_eq!(rows.len(), 4);
+  assert!(!contents.contains("secret-marker"));
+  assert_eq!(rows[3]["remote"].as_str(), Some("127.0.0.1:1080"));
+  assert!(
+    run(&dir, &["-c", "absent.toml", "validate", "new.toml"])
+      .status
+      .success()
+  );
+  assert_eq!(rows[0]["local"].as_str(), Some("127.0.0.1:0"));
+  assert_eq!(rows[1]["name"].as_str(), Some("web"));
+  assert_eq!(rows[2]["mode"].as_str(), Some("http-gateway"));
+  assert!(rows[3].get("local").is_none());
+  let validation = run(&dir, &["validate", "-c", "new.toml"]);
+  assert!(validation.status.success(), "{validation:?}");
+  assert!(!wizard(&dir, "").status.success());
+  assert_eq!(fs::read_to_string(path).unwrap(), contents);
+}
+
+#[test]
+fn init_cancels_before_save_and_skips_start_for_password_auth() {
+  let dir = setup();
+  let path = dir.path().join("new.toml");
+  assert!(!wizard(&dir, "1\ndb\n").status.success());
+  assert!(!path.exists());
+  fs::write(
+    dir.path().join("hosts"),
+    "Host demo\n HostName localhost\n User user\n",
+  )
+  .unwrap();
+  let result = wizard(&dir, "1\ndb\n1\n0\n5432\nn\n");
+  assert!(result.status.success(), "{result:?}");
+  assert!(!fs::read_to_string(path).unwrap().contains("password"));
+  assert!(!String::from_utf8_lossy(&result.stdout).contains("Start the daemon"));
+}
+
+#[cfg(unix)]
+#[test]
+fn init_reprompts_for_occupied_socket() {
+  let dir = setup();
+  let path = dir.path().join("occupied");
+  fs::write(&path, "unchanged").unwrap();
+  let result = wizard(
+    &dir,
+    &format!("1\ndb\n1\nunix:{}\n0\n5432\nn\nn\n", path.display()),
+  );
+  assert!(result.status.success(), "{result:?}");
+  assert_eq!(fs::read_to_string(path).unwrap(), "unchanged");
+  assert!(
+    !fs::read_to_string(dir.path().join("new.toml"))
+      .unwrap()
+      .contains("occupied")
+  );
+}
