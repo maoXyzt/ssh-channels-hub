@@ -18,13 +18,28 @@ fn both_entry_points_offer_help_and_completions_without_configuration() {
     };
     assert!(run(&["--help"]).contains(&format!("Usage: {name} ")));
     assert!(run(&["--version"]).contains(env!("CARGO_PKG_VERSION")));
-    for shell in ["bash", "zsh", "fish", "powershell"] {
+    for (shell, registration) in [
+      ("bash", format!("-o default {name}\n")),
+      ("zsh", format!("#compdef {name}\n")),
+      ("fish", format!("complete -c {name} ")),
+      (
+        "powershell",
+        format!("Register-ArgumentCompleter -Native -CommandName '{name}' "),
+      ),
+    ] {
       let script = run(&["completions", shell]);
       assert!(
-        script.contains(name) && script.contains("doctor"),
+        script.contains(&registration) && script.contains("doctor"),
         "{name} {shell}"
       );
     }
+    let invalid = Command::new(bin)
+      .current_dir(dir.path())
+      .args(["completions", "invalid"])
+      .output()
+      .unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
   }
   assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }

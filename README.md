@@ -81,7 +81,7 @@ remote    = "3306"              # server connects to 127.0.0.1:3306
 
 **4. Validate and start**
 
-These commands assume an installed CLI. For uvx, prefix each command with `uvx`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
+These commands assume an installed CLI. With uvx, use `uvx ssh-channels-hub` or `uvx --from ssh-channels-hub sch`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
 
 ```bash
 ssh-channels-hub validate config.toml

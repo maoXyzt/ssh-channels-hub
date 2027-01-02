@@ -80,7 +80,7 @@ remote    = "3306"              # 服务器连接其本网络里的 127.0.0.1:33
 
 **4. 验证配置并启动**
 
-下列命令使用已安装的 CLI。使用 uvx 时，在每条命令前加 `uvx`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
+下列命令使用已安装的 CLI。使用 uvx 时，用 `uvx ssh-channels-hub` 或 `uvx --from ssh-channels-hub sch`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
 
 ```bash
 ssh-channels-hub validate config.toml
