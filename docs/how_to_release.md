@@ -10,22 +10,21 @@ This guide is for repository maintainers. For installation and usage, see the
 
 ### 1. Overview
 
-Releases have two stages: local `cargo release` updates the version, creates the
+Releases have two stages: local `cargo release` updates the version and changelog, creates the
 commit and tag, and pushes them; CI reacts to the `v*` tag, verifies and builds
 the project, creates the GitHub Release, and publishes to crates.io and PyPI.
 
 ```text
 Local: cargo release patch --execute
-  |- update Cargo.toml and Cargo.lock
+  |- update Cargo.toml, Cargo.lock and CHANGELOG.md
   |- commit "release: 0.2.1"
   |- tag v0.2.1
   `- push branch and tag
              |
 GitHub Actions build.yml
   |- preflight
-  |- verify-tag
+  |- verify-tag (check the version and extract CHANGELOG.md notes)
   |- lint (fmt, clippy, tests)
-  |- changelog (git-cliff)
   |- build (Linux, macOS, Windows)
   |- wheels (Linux, macOS, Windows)
   |- release (archives and checksums)
@@ -39,13 +38,14 @@ verification. Maturin reads the PyPI version from `Cargo.toml`, so
 
 ### 2. One-time setup
 
-#### 2.1 Install `cargo-release`
+#### 2.1 Install release tools
 
 ```bash
 cargo install cargo-release --version 1.1.2 --locked
+cargo install git-cliff --version 2.14.2 --locked
 ```
 
-Update the pinned version only after verifying its dry-run against this workflow.
+Use Python 3.11+ and a full Git checkout with tags. Check both tools on PATH before running a release.
 
 #### 2.2 Configure the crates.io token
 
@@ -77,7 +77,7 @@ job without creating another tag.
 
 #### 3.1 Use conventional commits
 
-`git-cliff` builds release notes from commits since the previous tag:
+`git-cliff` builds release notes from commits since the current manifest version’s tag:
 
 | Prefix | Group | Included |
 |---|---|---|
@@ -90,18 +90,44 @@ job without creating another tag.
 | `ci:` | CI/CD | no |
 | Other | - | no |
 
-See [cliff.toml](../cliff.toml). Fix incorrect commit prefixes before release
-with amend or rebase; otherwise they will not appear in release notes.
+See [cliff.toml](../cliff.toml) for grouping rules. Include important changes
+that lack a recognized prefix in the manual notes below.
 
-#### 3.2 Run lint and tests locally
+#### 3.2 Update CHANGELOG.md
+
+1. Review the changes since the last published GitHub Release. Fetch tags and
+   replace both example versions with the actual previous and target versions.
+2. Add upgrade instructions, breaking changes and usage examples under
+   `## [Unreleased]` in [CHANGELOG.md](../CHANGELOG.md). Use `###` subheadings.
+   Leave the version and date to the release hook. Commit and merge these notes
+   before releasing. For a retry, include any changes missing from the last
+   published GitHub Release.
+3. Preview the combined entry. Compare it with the commit list and avoid
+   repeating the automatic bullets. An empty release entry blocks publication.
+
+```sh
+git fetch --tags
+git log --oneline v0.9.1..HEAD
+python3 scripts/changelog.py preview 0.10.0
+```
+
+The [hook](../scripts/changelog.py) runs git-cliff over the previous manifest
+tag through HEAD, ignoring intermediate tags. It appends the generated groups
+to the manual notes. Only an executed release writes the new dated section and
+resets Unreleased. CI checks the latest section against the tag and uses that
+section verbatim as the GitHub Release body. A mismatch blocks all three
+publication jobs.
+
+#### 3.3 Run lint and tests locally
 
 ```bash
+python3 -B -m unittest discover -s scripts
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-#### 3.3 Optional publish dry run
+#### 3.4 Optional publish dry run
 
 ```bash
 cargo publish --dry-run --locked --registry crates-io
@@ -135,7 +161,7 @@ cargo release minor          # 0.2.0 -> 0.3.0
 cargo release 1.0.0          # exact version
 ```
 
-Confirm that the preview reports it would update both Cargo files, create
+Confirm that the preview reports it would show the combined notes, update both Cargo files and CHANGELOG.md, create
 `release: <new-version>`, tag `v<new-version>`, and push to `origin`.
 
 #### 4.3 Execute
@@ -146,7 +172,7 @@ Run the command you previewed in 4.2 with `--execute` added. For a retry, previe
 cargo release 0.2.2 --execute
 ```
 
-This updates `Cargo.toml` and `Cargo.lock`, commits, creates an annotated tag,
+This updates `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`, commits, creates an annotated tag,
 and pushes the branch and tags.
 
 #### 4.4 Monitor CI
@@ -156,7 +182,8 @@ The publishing jobs run independently once their dependencies pass. Confirm the 
 [crates.io version](https://crates.io/crates/ssh-channels-hub), and the new
 [PyPI version](https://pypi.org/project/ssh-channels-hub/).
 
-For every GitHub Release, compare its notes with the full commit range. For example, run `git log --oneline v0.2.0..v0.2.2` with the previous published GitHub Release tag and the new release tag. An intervening tag can truncate `git-cliff --latest` even if only crates.io or PyPI published that version, or nothing shipped. Include changes from those tags when editing the GitHub Release to fill any gaps.
+Compare the published notes with `python3 scripts/changelog.py extract 0.10.0`
+in the tagged checkout, substituting the released version.
 
 ### 5. Release safeguards
 
@@ -188,8 +215,8 @@ git show --no-patch v0.2.1
 #### Release notes are empty or omit a commit
 
 Check `git log --oneline v<prev>..HEAD` against the prefixes in section 3.1.
-Correct history before release; after release, document the omission in the next
-version rather than rewriting published history.
+Add missing entries under Unreleased before publishing. After publication,
+record corrections in the next version and preserve the published tag.
 
 #### `lint` fails on a clippy rule
 
@@ -226,20 +253,19 @@ Keep the Git tag. [Edit the GitHub Release](https://docs.github.com/en/repositor
 
 ### 1. 总览
 
-发版分两段:**本地** 用 `cargo release` 同时 bump 版本号 + 打 tag + 推送；**CI** 监听 `v*` tag，自动跑 lint/test、编译三个平台二进制和 Python wheel、生成 changelog、创建 GitHub Release，并发布到 crates.io 和 PyPI。
+发版分两段:**本地** 用 `cargo release` 更新版本号和变更日志、创建标签并推送；**CI** 监听 `v*` tag，自动跑 lint/test、编译三个平台二进制和 Python wheel、从变更日志提取发布说明、创建 GitHub Release，并发布到 crates.io 和 PyPI。
 
 ```
 本地: cargo release patch --execute
-        │   bump Cargo.toml + Cargo.lock
+        │   更新 Cargo.toml、Cargo.lock 和 CHANGELOG.md
         │   commit "release: 0.2.1"
         │   tag v0.2.1
         └─→ git push (branch + tag)
                             │
 GitHub Actions (build.yml) ←┘
   ├─ preflight        (识别 release: 提交,避免双跑)
-  ├─ verify-tag       (tag ↔ Cargo.toml version 校验)
+  ├─ verify-tag       (校验标签和版本号，提取变更日志)
   ├─ lint             (fmt + clippy -D warnings + cargo test)
-  ├─ changelog        (git-cliff 从 conventional commits 生成 release notes)
   ├─ build (×3)       (linux-gnu / aarch64-darwin / windows-msvc)
   ├─ wheels (×3)      (同三平台,maturin 打 Python wheel)
   ├─ release          (GitHub Release + tarball/zip + .sha256)
@@ -251,13 +277,14 @@ GitHub Actions (build.yml) ←┘
 
 ### 2. 一次性准备
 
-#### 2.1 安装 cargo-release
+#### 2.1 安装发版工具
 
 ```bash
 cargo install cargo-release --version 1.1.2 --locked
+cargo install git-cliff --version 2.14.2 --locked
 ```
 
-只有用 dry-run 验证新版本与本流程一致后，才更新固定版本。
+请使用 Python 3.11 或更高版本，并检出包含标签的完整 Git 仓库。确认 PATH 中有 git-cliff 和 cargo-release。
 
 #### 2.2 准备 crates.io token(仓库管理员一次性)
 
@@ -287,7 +314,7 @@ PyPI 使用 Trusted Publisher(OIDC)，不需要长期 token。首次发布前:
 
 #### 3.1 commit 信息要符合 conventional commits
 
-`git-cliff` 从最近一个 tag 到 HEAD 的提交里提取生成 changelog，识别以下前缀:
+`git-cliff` 从当前清单版本对应的标签到 HEAD 的提交里提取生成 changelog，识别以下前缀:
 
 | 前缀 | 分组 | 是否出现在 changelog |
 |---|---|---|
@@ -300,19 +327,34 @@ PyPI 使用 Trusted Publisher(OIDC)，不需要长期 token。首次发布前:
 | `ci:` | CI/CD | ❌ (skip) |
 | 其他 | — | ❌ (filter_unconventional) |
 
-具体规则在 [cliff.toml](../cliff.toml) 里。如果发现 commit 没用正确前缀，在发版前用 `git commit --amend` 或 rebase 修正，否则不会出现在 release notes 里。
+分类规则见 [cliff.toml](../cliff.toml)。未使用上述前缀的重要改动应手工补入发布说明。
 
-#### 3.2 本地确认 lint/test 全绿
+#### 3.2 更新 CHANGELOG.md
+
+1. 获取完整标签，检查上次成功发布 GitHub Release 以来的提交。将示例版本替换为上次发布版本和本次目标版本。
+2. 在 [CHANGELOG.md](../CHANGELOG.md) 的 `## [Unreleased]` 下补充升级步骤、不兼容变更和使用示例。小节使用 `###`，版本号和日期由发版钩子填写。发版前提交并合并这些说明。重试发版时，检查上次成功发布以来是否有需要补充的中间版本变更。
+3. 预览合并后的发布说明，对照提交清单查漏补缺，避免重复自动生成的条目。内容为空时发版会中止。
+
+```sh
+git fetch --tags
+git log --oneline v0.9.1..HEAD
+python3 scripts/changelog.py preview 0.10.0
+```
+
+[发版钩子](../scripts/changelog.py) 调用 git-cliff 汇总当前清单版本标签到 HEAD 的提交，忽略中间标签，将分类列表追加到手写说明之后。只有正式执行时才会写入带日期的新版本小节并清空 Unreleased。CI 核对最新小节与标签版本，原样提取该小节作为 GitHub Release 正文。校验失败时三个发布任务都会被阻止。
+
+#### 3.3 本地确认 lint/test 全绿
 
 CI 上的 `lint` job 是发版强依赖，本地先跑一遍能省一轮 CI 时间:
 
 ```bash
+python3 -B -m unittest discover -s scripts
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
 
-#### 3.3 干跑一次 dry-run publish(可选)
+#### 3.4 干跑一次 dry-run publish(可选)
 
 ```bash
 cargo publish --dry-run --locked --registry crates-io
@@ -347,7 +389,7 @@ cargo release 1.0.0          # 指定版本
 
 确认预览列出以下计划动作（不会实际执行）:
 
-- `Cargo.toml` 与 `Cargo.lock` 的 `version` 改写
+- 核对合并后的发布说明和目标版本，确认将更新 `CHANGELOG.md`、`Cargo.toml` 和 `Cargo.lock`
 - commit message: `release: <new-version>`
 - tag: `v<new-version>`
 - push to `origin`
@@ -362,7 +404,7 @@ cargo release 0.2.2 --execute
 
 执行后 `cargo-release` 会自动:
 
-1. 改写 `Cargo.toml` + `Cargo.lock` 的 `version`
+1. 更新 `Cargo.toml`、`Cargo.lock` 和 `CHANGELOG.md`
 2. `git commit -m "release: <new-version>"`
 3. `git tag -a v<new-version> -m "release <new-version>"`
 4. `git push` + `git push --tags`
@@ -372,11 +414,11 @@ cargo release 0.2.2 --execute
 1. <https://github.com/maoXyzt/ssh-channels-hub/actions> 观察 `build` workflow
 2. `build` 和 `wheels` 在 `lint` 后并行运行。GitHub Release 依赖构建和变更日志，crates.io 依赖构建，PyPI 依赖 wheel。三个发布任务各自执行，请分别确认。
 3. 全绿后:
-   - GitHub Releases 出现 `v<new-version>`，挂着 3 份压缩包 + `.sha256`，body 是 git-cliff 渲染的 changelog
+   - GitHub Releases 出现 `v<new-version>`，挂着 3 份压缩包 + `.sha256`，正文与标签中的变更日志一致
    - <https://crates.io/crates/ssh-channels-hub> 出现新版本
    - <https://pypi.org/project/ssh-channels-hub/> 出现新版本和 3 份 wheel
 
-每次发布 GitHub Release 都要对照完整提交范围核对说明。例如，运行 `git log --oneline v0.2.0..v0.2.2`，将两个标签分别替换为上一个已发布的 GitHub Release 标签和本次发布的标签。即使中间版本只发布到了 crates.io 或 PyPI，或完全没有发布，中间标签也可能让 `git-cliff --latest` 漏掉较早的提交。编辑 GitHub Release 说明，补齐遗漏的变更，包括这些中间版本的变更。
+在对应标签的检出目录运行 `python3 scripts/changelog.py extract 0.10.0`，将版本替换为实际发布版本，逐项核对 GitHub Release 正文。
 
 ### 5. 防呆机制
 
@@ -409,7 +451,7 @@ git show --no-patch v0.2.1
 
 #### Release notes 空了 / 缺少某个 commit
 
-git-cliff 只识别 conventional commits 前缀(见 §3.1)。检查那段时间的 `git log --oneline v<prev>..HEAD`，把不符合前缀的 commit 找出来。已经推上去的 commit 改前缀代价大，通常的处理是在下一个版本的 release notes 里手动补一句说明，或者用 `git commit --allow-empty -m "fix: <说明>"` 补一条空 commit。
+按第 3.2 节检查提交范围，将遗漏的说明补入 Unreleased 后重新预演。已发布的标签保持不变，在下一版本补充更正。
 
 #### CI `lint` 因 clippy 新规则突然挂了
 
