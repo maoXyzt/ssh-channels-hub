@@ -15,7 +15,7 @@ impl Fixture {
   }
 
   async fn run(&self, config: &str, status: Option<&str>) -> Output {
-    let path = self.0.join("fixture.toml");
+    let path = self.0.join("config.toml");
     fs::write(&path, config).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ssh-channels-hub"));
     cmd.args(["test", "-c"]).arg(&path).kill_on_drop(true);

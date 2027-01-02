@@ -47,6 +47,7 @@ hyper-util = { version = "0.1.23", features = ["client", "client-legacy", "http1
 serde_ignored = "0.1.14"
 tempfile = "3.27.0"
 same-file = "1.0.6"
+sha2 = "0.11.3"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.4", features = ["fs", "user"] }

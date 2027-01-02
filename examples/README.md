@@ -62,7 +62,7 @@ curl --noproxy '*' http://127.0.0.1:18080/
 
 **Stop after testing.** Press Ctrl+C in terminal B, then stop the temporary site in terminal A. For another example, change the filename in the copy command and use the corresponding check below.
 
-**Daemon mode.** Stop the foreground instance first. Concurrent instances need separate directories because runtime files are shared within a directory. Use the same config path throughout.
+**Daemon mode.** Stop the foreground instance first. Concurrent instances can share a directory with distinct config filenames and nonconflicting listeners. Use the same config path throughout.
 
 ```sh
 ssh-channels-hub start -D -c my-tunnel.toml

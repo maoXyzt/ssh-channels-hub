@@ -38,7 +38,7 @@ daemon modes, runtime files, IPC, Web status, logging, and shutdown.
 - `cli.rs` defines commands and global options with `clap`.
 - `ui.rs` renders terminal output and per-channel health.
 - `web.rs` serves the loopback status page and remediation commands.
-- `daemon.rs` owns startup notification and a directory lock spanning runtime teardown.
+- `daemon.rs` owns startup notification and a per-config lock spanning runtime teardown.
 
 - `main.rs` implements local IPC for `status`, `stop`, and `restart`. The `port`, `test` and `wait` commands reuse status requests. Each poll has a three-second limit within the overall wait deadline.
 
@@ -91,7 +91,7 @@ Load config.toml
 | `local->remote` | Accept TCP or Unix connections | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | Dial the fixed target or handle a proxy request | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately.
+The channel snapshot pairs health and the live listener under one lock. Losing the channel clears the listener. IPC preserves the configured endpoints separately. Custom filenames scope both runtime files and IPC commands. A sibling rejects mismatched commands if a stale port is reused. This check does not authenticate local users.
 
 Reverse dispatch keys are TCP ports or exact socket paths. The session publishes the routing table after all registrations finish. If the server assigns the same port more than once, every route using that port fails closed. A denied Unix registration marks that channel failed for the current session without triggering recovery, including during reconnect. A new session attempts registration again. A TCP registration denied after a previous success can trigger session recovery. Only fixed forwards accept Unix endpoints.
 
@@ -194,7 +194,7 @@ Web 状态、日志和关闭流程。
 - `cli.rs` 使用 `clap` 定义命令和全局选项。
 - `ui.rs` 渲染终端输出和每条 channel 的健康状态。
 - `web.rs` 提供 loopback 状态页和处置命令。
-- `daemon.rs` 负责启动通知，并持有目录锁直至运行时关闭。
+- `daemon.rs` 负责启动通知，并持有各配置独立的锁直至运行时关闭。
 
 - `main.rs` 实现供 `status`、`stop` 和 `restart` 使用的本地 IPC。`port`、`test` 和 `wait` 复用状态请求。`wait` 每次轮询最多三秒，同时受总超时限制。
 
@@ -242,7 +242,7 @@ channels 才能共享 session；使用相同非零远端端口的远程转发会
 | `local->remote` | 接受 TCP 或 Unix 连接 | `direct-tcpip` | `direct-streamlocal@openssh.com` |
 | `remote->local` | 连接固定目标或处理代理请求 | `tcpip-forward` → `forwarded-tcpip` | `streamlocal-forward@openssh.com` → `forwarded-streamlocal@openssh.com` |
 
-通道快照在同一个锁内更新健康状态和监听地址，断开时清除实际监听地址。IPC 另行保留配置的端点。
+通道快照在同一个锁内更新健康状态和监听地址，断开时清除实际监听地址。IPC 另行保留配置的端点。自定义文件名同时区分运行文件和 IPC 命令，避免端口被复用时误操作同目录的其他实例。此检查不提供本地身份认证。
 
 反向路由按 TCP 端口或精确套接字路径分流。Unix 监听注册被拒时，该通道在当前会话中标为失败，即使在重连期间也不会因此触发会话恢复。下次建立新会话时会重新尝试注册。此前成功的 TCP 监听再次注册被拒时可能触发会话恢复。只有固定转发支持 Unix 端点。
 
