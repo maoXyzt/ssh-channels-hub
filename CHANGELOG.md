@@ -34,14 +34,19 @@ headers to 60 seconds, add this line to an existing `http-gateway` channel.
 gateway_timeouts = { connect_secs = 10, response_header_secs = 60 }
 ```
 
+If the daemon is running, restart it with the same configuration path to
+apply the change. For example, run `ssh-channels-hub -c config.toml restart`.
+
 The total includes DNS, TCP, TLS and request upload. The first deadline
 to expire returns 504. By default the total is 300 seconds with no separate
 connection deadline. Neither limit applies to response bodies or upgraded
 WebSocket traffic.
 
 Use `ssh-channels-hub status --json` to inspect `channels[].activity.gateway`.
-Transport errors, timeouts, protocol failures and upstream 5xx responses
-count as failures. A subsequent valid non-5xx response restores healthy
+The counters cover upstream attempts through response headers. Transport
+errors, timeouts, protocol failures and upstream 5xx responses count as
+failures. Later response body and WebSocket relay errors are excluded.
+A subsequent valid non-5xx response restores healthy
 status while retaining the last error. These observations survive SSH
 reconnects, reset on daemon restart and do not change SSH readiness.
 
