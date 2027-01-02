@@ -81,7 +81,7 @@ remote    = "3306"              # server connects to 127.0.0.1:3306
 
 **4. Validate and start**
 
-These commands assume an installed CLI. For uvx, prefix each command with `uvx`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
+These commands assume an installed CLI. With uvx, use `uvx ssh-channels-hub` or `uvx --from ssh-channels-hub sch`. For a source build, use `./target/release/ssh-channels-hub` or `.\target\release\ssh-channels-hub.exe` on Windows.
 
 ```bash
 ssh-channels-hub validate config.toml
@@ -217,6 +217,19 @@ Optional `max_total_delay_secs` limits scheduled retry sleeps per cycle, includi
 Each retry delay includes jitter. After a finite retry cycle is exhausted, automatic recovery continues with a second exponential backoff capped at 60 seconds before jitter; a successful session resets both counters. SSH handshakes are serialized to avoid reconnect storms.
 
 ## Commands
+
+Both `sch` and `ssh-channels-hub` use the same configuration and daemon. Generate completions with the command name you use. For the current session, run the line for your shell.
+
+```sh
+# Bash
+source <(sch completions bash)
+# Zsh
+autoload -Uz compinit && compinit && source <(sch completions zsh)
+# Fish
+sch completions fish | source
+# PowerShell
+sch completions powershell | Out-String | Invoke-Expression
+```
 
 
 | Command | What it does |

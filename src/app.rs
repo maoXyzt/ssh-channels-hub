@@ -1,21 +1,8 @@
-mod cli;
-mod config;
 mod daemon;
 mod doctor;
-mod error;
-mod host_check;
-mod http_gateway;
-mod port_check;
-mod proxy;
-mod service;
-mod socks5;
-mod ssh;
-mod ssh_config;
-mod ui;
-mod web;
-
+use crate::{cli, config, host_check, port_check, service, ssh_config, ui, web};
 use anyhow::{Context as AnyhowContext, Result as AnyhowResult};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use cli::{Cli, Commands, HostOutputFormat};
 use config::AppConfig;
 use host_check::{HostSupportReport, HostSupportStatus, analyze_hosts};
@@ -33,8 +20,14 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use tracing_subscriber::EnvFilter;
 
-fn main() -> AnyhowResult<()> {
-  let cli = Cli::parse();
+pub fn cli_main(name: &'static str) -> AnyhowResult<()> {
+  let mut command = Cli::command().name(name).bin_name(name);
+  let cli =
+    Cli::from_arg_matches_mut(&mut command.clone().get_matches()).unwrap_or_else(|e| e.exit());
+  if let Commands::Completions { shell } = cli.command {
+    clap_complete::generate(shell, &mut command, name, &mut std::io::stdout());
+    return Ok(());
+  }
 
   // Honor --no-color (NO_COLOR env var is already respected by owo-colors).
   if cli.no_color {
@@ -73,6 +66,7 @@ fn main() -> AnyhowResult<()> {
 async fn run(cli: Cli, config_path: PathBuf) -> AnyhowResult<()> {
   // Handle commands
   match cli.command {
+    Commands::Completions { .. } => unreachable!("completions handled before initialization"),
     Commands::Start { daemon } => {
       handle_start(config_path, daemon, cli.debug).await?;
     }

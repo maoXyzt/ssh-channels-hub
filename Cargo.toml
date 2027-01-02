@@ -2,6 +2,7 @@
 name = "ssh-channels-hub"
 version = "0.11.0"
 edition = "2024"
+default-run = "ssh-channels-hub"
 rust-version = "1.101"
 description = "A CLI tool for managing SSH port forwarding tunnels with auto-reconnect"
 license = "MIT"
@@ -26,6 +27,7 @@ include = [
 [dependencies]
 russh = "0.67.1"
 clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
 anyhow = "1.0.105"
 thiserror = "2.0.28"
 tracing = "0.1.45"

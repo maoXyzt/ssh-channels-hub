@@ -216,7 +216,7 @@ mod tests {
     );
     assert!(try_lock(&config).unwrap().is_none());
     drop(instance);
-    std::fs::remove_dir_all(crate::run_dir(&config)).unwrap();
+    std::fs::remove_dir_all(super::super::run_dir(&config)).unwrap();
   }
 
   #[tokio::test]
@@ -244,6 +244,6 @@ mod tests {
     })
     .await
     .unwrap();
-    std::fs::remove_dir_all(crate::run_dir(&config)).unwrap();
+    std::fs::remove_dir_all(super::super::run_dir(&config)).unwrap();
   }
 }

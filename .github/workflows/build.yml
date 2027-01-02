@@ -170,12 +170,12 @@ jobs:
           set -euo pipefail
           tar czf ${{ matrix.archive }} \
             -C target/${{ matrix.target }}/release \
-            ssh-channels-hub
+            ssh-channels-hub sch
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/ssh-channels-hub.exe `
+          Compress-Archive -Path target/${{ matrix.target }}/release/ssh-channels-hub.exe,target/${{ matrix.target }}/release/sch.exe `
             -DestinationPath ${{ matrix.archive }}
 
       # PowerShell Out-File emits CRLF on Windows. A macOS shasum reader

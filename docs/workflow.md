@@ -18,6 +18,12 @@ discovery and uses the supplied path.
 
 ### 2. Command workflows
 
+#### `completions`
+
+Both executable names share one CLI. `sch completions bash` writes a script for
+`sch` before logging or configuration lookup. Use `ssh-channels-hub completions bash`
+for the full command name. Zsh, Fish and PowerShell are supported too.
+
 #### `start`
 
 ```text
@@ -201,6 +207,12 @@ Ctrl+C or IPC stop
 `--debug` 打开详细日志。指定 `--config` 后不再搜索默认配置路径。
 
 ### 2. 命令流程
+
+#### `completions`
+
+两个命令共用同一套 CLI。`sch completions bash` 在初始化日志和查找配置前输出
+`sch` 的补全脚本。完整命令名对应 `ssh-channels-hub completions bash`。
+也支持 Zsh、Fish 和 PowerShell。
 
 #### `start`
 

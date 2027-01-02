@@ -80,7 +80,7 @@ remote    = "3306"              # 服务器连接其本网络里的 127.0.0.1:33
 
 **4. 验证配置并启动**
 
-下列命令使用已安装的 CLI。使用 uvx 时，在每条命令前加 `uvx`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
+下列命令使用已安装的 CLI。使用 uvx 时，用 `uvx ssh-channels-hub` 或 `uvx --from ssh-channels-hub sch`。从源码构建时，改用 `./target/release/ssh-channels-hub`（Windows 为 `.\target\release\ssh-channels-hub.exe`）。
 
 ```bash
 ssh-channels-hub validate config.toml
@@ -218,6 +218,19 @@ Web 状态页默认开启，启动时会打印 loopback URL。页面展示 chann
 有限重试轮次耗尽后仍会自动恢复，但会改用基础延迟最高 60 秒的第二层指数退避；session 成功建立后，两层计数都会重置。进程内 SSH 握手串行执行，以避免重连风暴。
 
 ## 命令
+
+`sch` 和 `ssh-channels-hub` 共用配置和后台服务。用你常用的命令名生成补全脚本。在当前会话中执行对应 Shell 的一行即可。
+
+```sh
+# Bash
+source <(sch completions bash)
+# Zsh
+autoload -Uz compinit && compinit && source <(sch completions zsh)
+# Fish
+sch completions fish | source
+# PowerShell
+sch completions powershell | Out-String | Invoke-Expression
+```
 
 | 命令 | 作用 |
 |---|---|
