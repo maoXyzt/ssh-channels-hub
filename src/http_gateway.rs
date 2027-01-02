@@ -733,8 +733,39 @@ mod tests {
     );
   }
 
+  fn capture_warnings() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+      .with_ansi(false)
+      .with_max_level(tracing::Level::WARN)
+      .with_writer(log.as_file().try_clone().unwrap())
+      .finish();
+    (log, tracing::subscriber::set_default(subscriber))
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn unresponsive_upstream_logs_deadline_and_returns_gateway_timeout() {
+    let (log, _guard) = capture_warnings();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let (mut client, gateway, connection) =
+      connect_gateway(listener.local_addr().unwrap().port()).await;
+    let request = Request::builder()
+      .uri("/?token=sensitive")
+      .body(Full::new(Bytes::new()))
+      .unwrap();
+    let response = client.send_request(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    let warning = std::fs::read_to_string(log.path()).unwrap();
+    assert!(warning.contains("failure=response_timeout"));
+    assert!(warning.contains("timeout_secs=300"));
+    assert!(!warning.contains("sensitive"));
+    gateway.abort();
+    connection.abort();
+  }
+
   #[tokio::test]
   async fn upstream_connection_failure_returns_bad_gateway() {
+    let (log, _guard) = capture_warnings();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -746,6 +777,11 @@ mod tests {
 
     let response = client.send_request(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+      std::fs::read_to_string(log.path())
+        .unwrap()
+        .contains("failure=tcp")
+    );
 
     gateway_task.abort();
     connection_task.abort();

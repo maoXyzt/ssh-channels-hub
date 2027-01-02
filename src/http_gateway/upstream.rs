@@ -13,6 +13,8 @@ use std::{
 };
 use tower_service::Service;
 
+type ConnectError = <HttpConnector<Resolver> as Service<Uri>>::Error;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(super) enum Failure {
   #[error("dns")]
@@ -36,7 +38,7 @@ impl Failure {
     // while opening an HTTPS connection come from name validation or TLS.
     if let Some(connect) = error
       .source()
-      .and_then(|e| e.downcast_ref::<<HttpConnector as Service<Uri>>::Error>())
+      .and_then(|e| e.downcast_ref::<ConnectError>())
     {
       if connect.source().is_some_and(|e| e.is::<LookupError>()) {
         Self::Dns
