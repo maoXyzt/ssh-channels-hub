@@ -1,3 +1,4 @@
+mod upstream;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::body::{Body, Incoming};
@@ -16,13 +17,14 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider;
 use tracing::warn;
+use upstream::Failure;
 
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub(crate) type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
-type Connector = HttpsConnector<HttpConnector>;
+type Connector = HttpsConnector<HttpConnector<upstream::Resolver>>;
 type GatewayClient = Client<Connector, GatewayBody>;
 
 fn native_connector() -> Result<Connector, String> {
@@ -32,7 +34,7 @@ fn native_connector() -> Result<Connector, String> {
       .map_err(|error| format!("Failed to load native TLS roots: {error}"))?
       .https_only()
       .enable_http1()
-      .build(),
+      .wrap_connector(upstream::transport()),
   )
 }
 
@@ -254,6 +256,7 @@ impl HttpGateway {
         warn!(
           channel = %channel_name,
           upstream = %self.upstream_label,
+          failure = %Failure::classify(&error),
           error = %error,
           "HTTP gateway upstream request failed"
         );
@@ -266,6 +269,8 @@ impl HttpGateway {
         warn!(
           channel = %channel_name,
           upstream = %self.upstream_label,
+          failure = %Failure::ResponseTimeout,
+          timeout_secs = UPSTREAM_HEADER_TIMEOUT.as_secs(),
           "HTTP gateway upstream response headers timed out"
         );
         Ok(text_response(
@@ -420,7 +425,7 @@ mod tests {
       .with_tls_config(config)
       .https_or_http()
       .enable_http1()
-      .build()
+      .wrap_connector(upstream::transport())
   }
 
   fn test_gateway(host: &str, port: u16, scheme: Scheme) -> HttpGateway {
@@ -687,8 +692,80 @@ mod tests {
     connection_task.abort();
   }
 
+  async fn failure_for(host: &str, port: u16, scheme: Scheme) -> Failure {
+    let gateway = test_gateway(host, port, scheme.clone());
+    let request = Request::builder()
+      .uri(format!("{scheme}://{host}:{port}/"))
+      .body(
+        Full::new(Bytes::new())
+          .map_err(|never| match never {})
+          .boxed_unsync(),
+      )
+      .unwrap();
+    let error = gateway.client.request(request).await.unwrap_err();
+    Failure::classify(&error)
+  }
+
+  #[tokio::test]
+  async fn classifies_connection_tls_and_protocol_errors() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+      for _ in 0..2 {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 512];
+        assert!(socket.read(&mut buf).await.unwrap() > 0);
+        socket.write_all(b"invalid protocol\r\n\r\n").await.unwrap();
+      }
+    });
+    assert_eq!(
+      failure_for("127.0.0.1", port, Scheme::HTTPS).await,
+      Failure::Tls
+    );
+    assert_eq!(
+      failure_for("127.0.0.1", port, Scheme::HTTP).await,
+      Failure::Http
+    );
+    server.await.unwrap();
+    assert_eq!(
+      failure_for("127.0.0.1", port, Scheme::HTTPS).await,
+      Failure::Tcp
+    );
+  }
+
+  fn capture_warnings() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+      .with_ansi(false)
+      .with_max_level(tracing::Level::WARN)
+      .with_writer(log.as_file().try_clone().unwrap())
+      .finish();
+    (log, tracing::subscriber::set_default(subscriber))
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn unresponsive_upstream_logs_deadline_and_returns_gateway_timeout() {
+    let (log, _guard) = capture_warnings();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let (mut client, gateway, connection) =
+      connect_gateway(listener.local_addr().unwrap().port()).await;
+    let request = Request::builder()
+      .uri("/?token=sensitive")
+      .body(Full::new(Bytes::new()))
+      .unwrap();
+    let response = client.send_request(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    let warning = std::fs::read_to_string(log.path()).unwrap();
+    assert!(warning.contains("failure=response_timeout"));
+    assert!(warning.contains("timeout_secs=300"));
+    assert!(!warning.contains("sensitive"));
+    gateway.abort();
+    connection.abort();
+  }
+
   #[tokio::test]
   async fn upstream_connection_failure_returns_bad_gateway() {
+    let (log, _guard) = capture_warnings();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -700,6 +777,11 @@ mod tests {
 
     let response = client.send_request(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    assert!(
+      std::fs::read_to_string(log.path())
+        .unwrap()
+        .contains("failure=tcp")
+    );
 
     gateway_task.abort();
     connection_task.abort();

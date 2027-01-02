@@ -86,6 +86,14 @@ connection, or TLS error. The daemon machine must be able to resolve and reach
 the gateway and trust its certificate. Use `http://127.0.0.1:<port>/...` on the
 remote client, not an HTTPS loopback URL.
 
+Use the warning’s `failure` field to choose the next check on the daemon host.
+Check name resolution for `dns`, the listener and firewall for `tcp`, and
+the certificate chain, hostname and handshake for `tls`. For `http`, check
+the request stream and upstream HTTP/1.1 exchange. A local `504` with
+`response_timeout` means the request did not receive response headers within
+300 seconds, including connection setup and upload time. A status returned
+by the upstream itself passes through without this warning.
+
 For a WebSocket endpoint, check the gateway handshake from the SSH server
 (replace `/events` with the service's WebSocket path):
 
@@ -187,6 +195,12 @@ curl --noproxy '*' --connect-to 'api.internal.example:443:127.0.0.1:18443' \
 `start --debug` 查看日志中的 DNS、连接或 TLS 错误。daemon 所在机器必须能够解析
 并访问 gateway，且信任其证书。远端客户端应使用 `http://127.0.0.1:<port>/...`，
 而不是 HTTPS loopback URL。
+
+根据告警中的 `failure` 字段在 daemon 所在机器上排查。
+`dns` 检查域名解析，`tcp` 检查监听端口和防火墙，`tls` 检查证书链、主机名和握手，
+`http` 检查请求流和上游 HTTP/1.1 交互。本地返回 `504` 且日志出现
+`response_timeout` 表示在 300 秒内没有收到响应头，计时包括建连和上传。
+上游直接返回的状态码会原样转发，不触发这条告警。
 
 WebSocket endpoint 应从 SSH 服务器使用下面的命令检查；将 `/events` 替换为实际路径，
 并补充服务需要的认证。客户端 URL 为 `ws://127.0.0.1:5443/events`，成功握手返回
