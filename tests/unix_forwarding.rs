@@ -65,6 +65,9 @@ impl server::Handler for Server {
     port: &mut u32,
     _: &mut Session,
   ) -> Result<bool, Self::Error> {
+    if matches!(*port, 9003 | 9004) {
+      return Ok(true);
+    }
     assert_eq!(*port, 0);
     *port = if self.reconnect { 9002 } else { 9001 };
     Ok(true)
@@ -158,6 +161,19 @@ direction = "remote->local"
 local = "unix:{0}/target.sock"
 remote = "unix:/run/reverse.sock"
 [[channels]]
+name = "proxy"
+hostname = "fixture"
+direction = "remote->local"
+remote = "9003"
+mode = "socks5"
+[[channels]]
+name = "gateway"
+hostname = "fixture"
+direction = "remote->local"
+remote = "9004"
+local = "https://localhost"
+mode = "http-gateway"
+[[channels]]
 name = "occupied"
 hostname = "fixture"
 direction = "local->remote"
@@ -198,6 +214,7 @@ remote = "unix:/run/service.sock"
     .unwrap();
 
   let result = timeout(Duration::from_secs(25), async {
+    let mut gateway_sent = 0;
     for round in 0..2 {
       let (socket, _) = ssh.accept().await.unwrap();
       let (tx, rx) = oneshot::channel();
@@ -285,6 +302,27 @@ remote = "unix:/run/service.sock"
           .status
           .success()
       );
+      // Both failures happen before a dial. The channel still carried
+      // negotiation bytes and an HTTP response.
+      let mut proxy = handle
+        .channel_open_forwarded_tcpip("127.0.0.1", 9003, "127.0.0.1", 12345)
+        .await
+        .unwrap()
+        .into_stream();
+      proxy.write_all(&[5, 1, 2]).await.unwrap();
+      assert_eq!(proxy.read_u16().await.unwrap(), 0x05ff);
+      let mut gateway = handle
+        .channel_open_forwarded_tcpip("127.0.0.1", 9004, "127.0.0.1", 12345)
+        .await
+        .unwrap()
+        .into_stream();
+      let request =
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: close\r\n\r\n";
+      gateway.write_all(request).await.unwrap();
+      let mut response = Vec::new();
+      gateway.read_to_end(&mut response).await.unwrap();
+      assert!(response.starts_with(b"HTTP/1.1 400"));
+      gateway_sent += response.len() as u32;
       let status = cli(&["status", "--json", "--require-all"])
         .output()
         .await
@@ -308,6 +346,8 @@ remote = "unix:/run/service.sock"
         ("tcp-to-unix", 0, bytes),
         ("unix-to-tcp", bytes, 0),
         ("occupied", 0, 0),
+        ("proxy", 2 * (round + 1), 3 * (round + 1)),
+        ("gateway", gateway_sent, request.len() as u32 * (round + 1)),
       ] {
         assert_eq!(activity(name)["sent_bytes"], sent, "{name}");
         assert_eq!(activity(name)["received_bytes"], received, "{name}");

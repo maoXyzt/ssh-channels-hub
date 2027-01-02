@@ -978,7 +978,7 @@ struct ChannelRuntime {
 impl ChannelRuntime {
   fn transition(&mut self, health: ChannelHealth, listener: Option<Endpoint>) {
     const HISTORY: usize = 8;
-    if self.health.label() != health.label() {
+    if std::mem::discriminant(&self.health) != std::mem::discriminant(&health) {
       if self.events.len() == HISTORY {
         self.events.pop_front();
       }
