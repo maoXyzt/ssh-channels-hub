@@ -220,7 +220,7 @@ pub(super) async fn run(
       failures += 1;
     }
     if !json {
-      println!("{}", conn.name);
+      println!("{}", crate::ui::single_line(&conn.name));
       for check in &checks {
         println!("  [{:?}] {} — {}", check.status, check.check, check.message);
         if let Some(advice) = check.advice {

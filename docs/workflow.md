@@ -88,7 +88,7 @@ schub remove preview
 
 Pass `-c FILE` to select an existing file. List reads only configured channels, even offline. Add validates SSH aliases and routes. Use `[BIND:]PORT:HOST:PORT` with bracketed IPv6. The default bind is loopback. The listener comes first for both directions. Remove immediately deletes a single exact match and leaves auth settings alone.
 
-Edit commands require writable regular files with `[[channels]]` tables. Edit inline arrays manually. Changes replace the file atomically and take effect on the next start or restart. On Unix the new file is private to the owner.
+Edit commands require writable regular files with `[[channels]]` tables. Edit inline arrays manually. Changes replace the file atomically and take effect on the next start or restart. Symlinks are refused. On Unix you must own the file and its hard link count must be one. On Unix the replacement is private to the owner. On Windows the editor does not set an owner-only ACL.
 
 #### `doctor`
 
@@ -298,7 +298,7 @@ schub remove preview
 
 用 `-c FILE` 指定已有文件。列出通道无需连接服务。添加时会检查 SSH 别名和路由。格式为 `[绑定地址:]监听端口:目标主机:目标端口`，IPv6 用方括号，默认监听回环地址。两个方向都先写监听端。删除立即生效于配置文件，要求名称完全匹配且唯一，保留认证配置。
 
-编辑命令要求可写普通文件和 `[[channels]]` 表，内联数组需手动修改。配置通过原子替换保存，Unix 下新文件仅当前用户可读写。下次启动或重启后服务才会应用变更。
+编辑命令要求可写普通文件和 `[[channels]]` 表，内联数组需手动修改。配置通过原子替换保存，不支持符号链接。Unix 下文件必须归当前用户所有，且硬链接数为 1。Unix 下替换后的文件仅当前用户可读写。Windows 下编辑器不会设置仅允许属主访问的 ACL。下次启动或重启后服务才会应用变更。
 
 #### `doctor`
 

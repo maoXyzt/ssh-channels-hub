@@ -321,11 +321,11 @@ impl ServiceManager {
               .filter_map(|channel| {
                 let bind = channel.local_listen_bind()?;
                 occupied.contains(&bind).then(|| {
-                  format!(
+                  ui::single_line(&format!(
                     "{} ({})",
                     channel.name,
                     crate::config::Endpoint::tcp(&bind.0, bind.1)
-                  )
+                  ))
                 })
               })
               .collect::<Vec<_>>()
@@ -716,5 +716,41 @@ remote = "81"
 
     let error = ServiceManager::new(config).start().await.unwrap_err();
     assert!(error.to_string().contains("local listener conflict"));
+  }
+
+  #[tokio::test]
+  async fn mixed_listeners_do_not_hide_a_busy_port() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    for other in ["[::1]:0", "localhost:0"] {
+      let config: AppConfig = toml::from_str(&format!(
+        r#"
+[[channels]]
+name="busy\nname"
+hostname="missing"
+direction="local->remote"
+local="{addr}"
+remote="80"
+
+[[channels]]
+name="other"
+hostname="missing"
+direction="local->remote"
+local="{other}"
+remote="81"
+"#
+      ))
+      .unwrap();
+      let err = ServiceManager::new(config)
+        .start()
+        .await
+        .unwrap_err()
+        .to_string();
+      assert!(
+        err.contains("PORT_IN_USE") && err.contains(&format!("busy�name ({addr})")),
+        "{err}"
+      );
+      assert!(!err.contains("other ("));
+    }
   }
 }
