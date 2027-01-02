@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
 ### Upgrade notes
 
 **Stop daemons using custom configuration filenames before upgrading.** Use
@@ -32,6 +34,13 @@ ssh-channels-hub status --json --require-all
 The last command checks every channel. Its JSON includes per-channel byte
 counts and the last eight health changes. Restarting resets these statistics.
 Use `validate --json` and `test --json` for configuration and listener checks.
+
+### Features
+
+- Expose live listener endpoints and assigned TCP ports (#43)
+- Add JSON reports and channel readiness checks (#44)
+- Isolate daemon runtime files by config filename (#45)
+- Report per-channel traffic and recent health events (#46)
 
 ## [0.9.1] - 2027-01-01
 
