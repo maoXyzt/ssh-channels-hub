@@ -809,7 +809,11 @@ mod tests {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let session = SessionGateways::default();
     session.connector(|| Ok(test_connector())).await.unwrap();
-    for (connect, headers, expected) in [(2, 10, "connection"), (10, 3, "response headers")] {
+    for (connect, headers, expected, category) in [
+      (2, 10, "connection", "connect_timeout"),
+      (10, 3, "response headers", "response_timeout"),
+    ] {
+      let (log, _guard) = capture_warnings();
       let timeouts = GatewayTimeouts {
         connect_secs: std::num::NonZeroU32::new(connect),
         response_header_secs: std::num::NonZeroU32::new(headers),
@@ -828,6 +832,9 @@ mod tests {
       let body = response.into_body().collect().await.unwrap().to_bytes();
       assert!(std::str::from_utf8(&body).unwrap().contains(expected));
       let limit = Duration::from_secs(connect.min(headers).into());
+      let warning = std::fs::read_to_string(log.path()).unwrap();
+      assert!(warning.contains(&format!("failure={category}")));
+      assert!(warning.contains(&format!("timeout_secs={}", limit.as_secs())));
       assert!(start.elapsed() >= limit && start.elapsed() < limit + Duration::from_secs(1));
       task.abort();
       connection.abort();
