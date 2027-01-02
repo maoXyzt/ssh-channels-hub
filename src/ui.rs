@@ -508,13 +508,13 @@ fn compact_columns_align_wide_and_long_names() {
 fn compact_rows(rows: &[&ChannelStatus]) {
   let name = rows
     .iter()
-    .map(|ch| ch.name.width())
+    .map(|ch| single_line(&ch.name).width())
     .max()
     .unwrap_or(0)
     .clamp(4, 32);
   let host = rows
     .iter()
-    .map(|ch| ch.hostname.width())
+    .map(|ch| single_line(&ch.hostname).width())
     .max()
     .unwrap_or(0)
     .clamp(8, 32);

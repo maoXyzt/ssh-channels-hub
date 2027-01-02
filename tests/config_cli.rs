@@ -697,8 +697,8 @@ fn terminal_fields_stay_on_one_line_and_json_preserves_data() {
   fs::write(
     dir.path().join("config.toml"),
     r#"[[channels]]
-name="db\tname"
-hostname="demo\u001b[2J"
+name="db\r\nname"
+hostname="demo\r\n\u001b[2J"
 direction="local->remote"
 local="0"
 remote="db\nextra:3306"
@@ -709,17 +709,18 @@ remote="db\nextra:3306"
     &["list"][..],
     &["status"],
     &["status", "--verbose"],
-    &["status", "db\tname"],
+    &["status", "db\r\nname"],
   ] {
     let output = run(&dir, args);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("demo���[2J"), "{text}");
     assert!(
-      text.contains("db�name") && text.contains("db�extra:3306"),
+      text.contains("db��name") && text.contains("db�extra:3306"),
       "{text}"
     );
     assert!(
-      !text.contains("demo\x1b") && !text.contains("db\tname"),
+      !text.contains("demo\r\n\x1b") && !text.contains("db\r\nname"),
       "{text}"
     );
   }
@@ -735,8 +736,8 @@ remote="db\nextra:3306"
     } else {
       &data["channels"][0]
     };
-    assert_eq!(row["name"], "db\tname");
-    assert_eq!(row["hostname"], "demo\x1b[2J");
+    assert_eq!(row["name"], "db\r\nname");
+    assert_eq!(row["hostname"], "demo\r\n\x1b[2J");
     assert_eq!(row["remote"], "db\nextra:3306");
   }
 }
