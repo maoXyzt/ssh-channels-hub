@@ -87,7 +87,7 @@ impl Listener {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(super) mod unix {
   use nix::{
     fcntl::AtFlags,
     sys::stat::{self, FchmodatFlags, Mode, SFlag},
@@ -160,7 +160,7 @@ mod unix {
     })
   }
 
-  pub(super) fn bind(path: &str) -> io::Result<(UnixListener, SocketFile)> {
+  fn socket_location(path: &str) -> io::Result<(File, &str)> {
     let path = Path::new(path);
     std::os::unix::net::SocketAddr::from_pathname(path)?;
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -182,6 +182,28 @@ mod unix {
         "use a private directory owned by the current user (mode 0700) for the local listener",
       ));
     }
+    Ok((dir, name))
+  }
+
+  /// Verify directory ownership and path availability without creating or replacing a socket.
+  pub fn check_unix_listener(path: &str) -> io::Result<()> {
+    use nix::unistd::{AccessFlags, faccessat};
+    let (dir, name) = socket_location(path)?;
+    #[cfg(not(target_os = "android"))]
+    let flags = AtFlags::AT_EACCESS;
+    #[cfg(target_os = "android")]
+    let flags = AtFlags::empty();
+    faccessat(&dir, ".", AccessFlags::W_OK | AccessFlags::X_OK, flags)?;
+    match stat::fstatat(&dir, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+      Err(nix::errno::Errno::ENOENT) => Ok(()),
+      Err(e) => Err(e.into()),
+      Ok(_) => Err(io::ErrorKind::AddrInUse.into()),
+    }
+  }
+
+  pub(super) fn bind(path: &str) -> io::Result<(UnixListener, SocketFile)> {
+    let (dir, name) = socket_location(path)?;
+    let path = Path::new(path);
     let listener = bind_at(&dir, name)?;
     let file = SocketFile {
       identity: identity(&dir, name)?,

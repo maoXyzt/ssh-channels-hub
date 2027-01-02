@@ -31,6 +31,14 @@ pub(crate) type GatewayBody = UnsyncBoxBody<Bytes, BoxError>;
 type Connector = HttpsConnector<HttpConnector<upstream::Resolver>>;
 type GatewayClient = Client<upstream::TimedConnector, GatewayBody>;
 
+fn upstream_authority(host: &str, port: u16) -> String {
+  if host.contains(':') {
+    format!("[{host}]:{port}")
+  } else {
+    format!("{host}:{port}")
+  }
+}
+
 fn native_connector() -> Result<Connector, String> {
   Ok(
     HttpsConnectorBuilder::new()
@@ -43,7 +51,7 @@ fn native_connector() -> Result<Connector, String> {
 }
 
 #[derive(Default)]
-pub(crate) struct SessionGateways {
+pub struct SessionGateways {
   // Cache load failures too so sibling routes do not repeat a failing system lookup.
   connector: tokio::sync::OnceCell<Result<Connector, String>>,
 }
@@ -62,6 +70,34 @@ impl SessionGateways {
       })
       .await
       .clone()
+  }
+
+  /// Probe a fixed upstream with the gateway trust store, without sending HTTP.
+  pub async fn probe_tls(&self, host: &str, port: u16) -> Result<(), &'static str> {
+    use tower_service::Service;
+    let mut connector = self
+      .connector(native_connector)
+      .await
+      .map_err(|_| "Check system TLS roots")?;
+    let authority = upstream_authority(host, port);
+    let uri = Uri::builder()
+      .scheme(Scheme::HTTPS)
+      .authority(authority)
+      .path_and_query("/")
+      .build()
+      .map_err(|_| "Invalid upstream authority")?;
+    std::future::poll_fn(|cx| connector.poll_ready(cx))
+      .await
+      .map_err(|_| "Connector unavailable")?;
+    connector
+      .call(uri)
+      .await
+      .map_err(|error| match Failure::connection(Some(error.as_ref())) {
+        Failure::Dns => "Check upstream DNS",
+        Failure::Tcp => "Check upstream TCP port and firewall",
+        _ => "Check TLS handshake, hostname and certificate trust",
+      })?;
+    Ok(())
   }
 
   pub(crate) async fn gateway(
@@ -105,11 +141,7 @@ impl HttpGateway {
     connector: Connector,
     timeouts: GatewayTimeouts,
   ) -> Result<Self, String> {
-    let authority_text = if host.contains(':') {
-      format!("[{host}]:{port}")
-    } else {
-      format!("{host}:{port}")
-    };
+    let authority_text = upstream_authority(host, port);
     let authority = authority_text
       .parse::<Authority>()
       .map_err(|error| format!("Invalid HTTP gateway authority '{authority_text}': {error}"))?;
@@ -1014,15 +1046,54 @@ mod tests {
     .unwrap();
   }
 
+  fn test_server_config() -> tokio_rustls::rustls::ServerConfig {
+    let certificate = tokio_rustls::rustls::pki_types::CertificateDer::from(
+      include_bytes!("../tests/fixtures/tls/localhost.der").to_vec(),
+    );
+    tokio_rustls::rustls::ServerConfig::builder_with_provider(default_provider().into())
+      .with_safe_default_protocol_versions()
+      .unwrap()
+      .with_no_client_auth()
+      .with_single_cert(
+        vec![certificate],
+        tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+          include_bytes!("../tests/fixtures/tls/localhost-key.der").to_vec(),
+        )
+        .into(),
+      )
+      .unwrap()
+  }
+
+  #[tokio::test]
+  async fn tls_probe_verifies_server_without_http_payload() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+      let (stream, _) = listener.accept().await.unwrap();
+      let mut tls = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(test_server_config()))
+        .accept(stream)
+        .await
+        .unwrap();
+      assert_eq!(tls.get_ref().1.server_name(), Some("localhost"));
+      let mut bytes = vec![];
+      let _ = tls.read_to_end(&mut bytes).await;
+      assert!(bytes.is_empty());
+    });
+    let session = SessionGateways::default();
+    session.connector(|| Ok(test_connector())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+      session.probe_tls("localhost", port).await.unwrap();
+      server.await.unwrap();
+    })
+    .await
+    .unwrap();
+  }
+
   async fn check_websocket_relay(upgrade: &str, use_tls: bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
       let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
       let port = listener.local_addr().unwrap().port();
-      let certificate = tokio_rustls::rustls::pki_types::CertificateDer::from(include_bytes!("../tests/fixtures/tls/localhost.der").to_vec());
-      let tls_config = tokio_rustls::rustls::ServerConfig::builder_with_provider(default_provider().into())
-          .with_safe_default_protocol_versions().unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(include_bytes!("../tests/fixtures/tls/localhost-key.der").to_vec()).into()).unwrap();
+      let tls_config = test_server_config();
       let upstream_task = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut stream: Box<dyn AsyncReadWrite> = if use_tls {

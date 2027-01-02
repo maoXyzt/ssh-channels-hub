@@ -230,6 +230,7 @@ Each retry delay includes jitter. After a finite retry cycle is exhausted, autom
 | `status --require-all` | Exit nonzero unless all channels are ready. Use `--json` with `status`, `validate` or `test` for scripts. |
 | `port NAME` | Print the live TCP listener port. Set the listening endpoint to `127.0.0.1:0` for allocation and query again after reconnecting. |
 | `test` | Require live IPC status. Check local listeners and reverse registrations. Use an application client for [end-to-end testing](docs/testing.md). |
+| `doctor [--json] [--timeout 5]` | Check configuration, credentials locally, first-hop TCP, listeners and fixed local upstreams. [Probe scope](docs/workflow.md#doctor) |
 | `validate` | Resolve channels and report configuration issues. Add `--strict` to fail on warnings. |
 | `generate -o draft.toml` | Write commented templates from SSH aliases. Use `--force` to replace an existing regular file. |
 | `hosts` | Scan SSH config aliases and show whether each host is supported. Use `--format json` for script-friendly output. |

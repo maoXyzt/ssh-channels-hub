@@ -271,3 +271,104 @@ async fn watch_prints_one_json_snapshot_per_line() {
   }
   child.kill().await.unwrap();
 }
+
+#[test]
+fn doctor_checks_first_hop_binds_and_upstreams_without_sending_credentials() {
+  use std::{io::Read, net::TcpListener, time::Duration};
+  let dir = setup();
+  let first = TcpListener::bind("127.0.0.1:0").unwrap();
+  let target = TcpListener::bind("127.0.0.1:0").unwrap();
+  let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+  fs::write(
+    dir.path().join("hosts"),
+    format!(
+      "Host demo\n HostName 127.0.0.1\n Port {}\n User test\n",
+      first.local_addr().unwrap().port()
+    ),
+  )
+  .unwrap();
+  let config = format!(
+    r#"ssh_config="hosts"
+[auth.demo]
+password="never-print-this"
+[[channels]]
+name="local"
+hostname="demo"
+direction="local->remote"
+local="0"
+remote="80"
+[[channels]]
+name="reverse"
+hostname="demo"
+direction="remote->local"
+remote="9101"
+local="{}"
+"#,
+    target.local_addr().unwrap().port()
+  );
+  fs::write(dir.path().join("custom.toml"), &config).unwrap();
+  let args = ["doctor", "--json", "-c", "custom.toml", "--timeout", "2"];
+  let result = run(&dir, &args);
+  assert!(result.status.success(), "{result:?}");
+  let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+  assert_eq!(report["ok"], true);
+  assert_eq!(report["channels"][1]["checks"][2]["status"], "skip");
+  assert_eq!(report["channels"][1]["checks"][3]["status"], "pass");
+  for listener in [&first, &target] {
+    listener.set_nonblocking(true).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream
+      .set_read_timeout(Some(Duration::from_secs(2)))
+      .unwrap();
+    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
+    assert_eq!(
+      listener.accept().unwrap_err().kind(),
+      std::io::ErrorKind::WouldBlock
+    );
+  }
+  drop(target);
+  fs::write(
+    dir.path().join("custom.toml"),
+    config.replace(
+      "local=\"0\"",
+      &format!("local=\"{}\"", occupied.local_addr().unwrap().port()),
+    ),
+  )
+  .unwrap();
+  let failed = run(&dir, &args);
+  assert!(!failed.status.success());
+  let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+  assert_eq!(report["channels"][0]["checks"][2]["status"], "fail");
+  assert_eq!(report["channels"][1]["checks"][3]["status"], "fail");
+  assert!(!format!("{failed:?}").contains("never-print-this"));
+}
+
+#[test]
+fn doctor_redacts_invalid_config_and_reports_unreadable_keys() {
+  let dir = setup();
+  let path = dir.path().join("config.toml");
+  for input in [
+    "password = 'secret-marker",
+    r#"ssh_config="hosts"
+[[channels]]
+name="broken"
+hostname="demo"
+direction="local->remote"
+local="0"
+remote="80"
+[auth.demo]
+passphrase="secret-marker"
+"#,
+  ] {
+    fs::write(&path, input).unwrap();
+    let result = run(&dir, &["doctor", "--json", "--timeout", "1"]);
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert!(!format!("{result:?}").contains("secret-marker"));
+    if input.starts_with("ssh_config") {
+      assert_eq!(report["channels"][0]["checks"][0]["status"], "fail");
+    }
+  }
+}

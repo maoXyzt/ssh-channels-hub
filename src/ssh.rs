@@ -1,5 +1,7 @@
 mod jump_stream;
 mod local;
+#[cfg(unix)]
+pub use local::unix::check_unix_listener;
 mod metrics;
 mod retry;
 mod traffic;
@@ -1710,6 +1712,26 @@ async fn load_jump_key(key_path: &Path, alias: &str) -> Result<LoadedKey> {
   })
   .await
   .map_err(|e| AppError::SshAuthentication(format!("Task join error: {}", e)))?
+}
+
+/// Decode local credentials without opening an SSH session or sending secrets.
+pub async fn check_auth_material(channel: &ChannelConfig) -> Result<()> {
+  for hop in &channel.proxy_jumps {
+    load_jump_key(&hop.key_path, &hop.alias).await?;
+  }
+  match &channel.auth {
+    AuthConfig::Key {
+      key_path,
+      passphrase,
+    } => {
+      load_secret_key(key_path, passphrase.as_deref()).await?;
+    }
+    AuthConfig::Password { password } if password.is_empty() => {
+      return Err(AppError::SshAuthentication("Empty password".into()));
+    }
+    _ => {}
+  }
+  Ok(())
 }
 
 /// Load SSH private key

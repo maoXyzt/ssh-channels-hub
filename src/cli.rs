@@ -97,6 +97,17 @@ useful for monitoring a fragile link.")]
     channel: Option<String>,
   },
 
+  /// Check configuration, local credentials, first-hop TCP, listeners and local upstreams.
+  /// Sends no SSH credentials or HTTP requests. See docs/workflow.md for probe scope.
+  Doctor {
+    /// Emit a single JSON report.
+    #[arg(long)]
+    json: bool,
+    /// Maximum seconds per network probe.
+    #[arg(long,default_value_t=5,value_parser=clap::value_parser!(u32).range(1..))]
+    timeout: u32,
+  },
+
   /// Validate config.toml — resolves each channel against ~/.ssh/config.
   #[command(long_about = "\
 Parses config.toml and resolves every `[[channels]]` entry against

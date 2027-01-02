@@ -58,6 +58,22 @@ The command parses TOML, resolves every SSH alias and auth method, validates
 directions and endpoints, and performs jump-host key-file and `known_hosts`
 preflight checks without starting listeners. It checks reverse Unix path conflicts during route grouping. Use `validate --strict` to treat warnings as errors.
 
+#### `doctor`
+
+Run `ssh-channels-hub doctor -c config.toml` before starting or while the service is running.
+For automation use `ssh-channels-hub doctor --json --timeout 5`. The positive timeout
+in seconds caps each network probe separately. Existing shorter IPC and listener limits still apply.
+Only diagnose trusted configurations. These checks open connections to configured destinations.
+
+- Validate the configuration and jump prerequisites. Check passwords for presence and decode local identity files, including jump keys. No SSH login is attempted and no host keys are added.
+- Open one TCP connection per distinct first hop (the first jump when configured). This cannot verify the SSH protocol, later hops or whether the server accepts the credentials.
+- With a live service, use the same matching, registration and listener checks as `test`. Without IPC metadata, briefly bind local TCP listeners and inspect Unix socket paths and private directories without creating files. Remote registration is skipped. Invalid or stale IPC metadata fails the report.
+- Connect to fixed reverse destinations locally via TCP or Unix socket. For an HTTP gateway, verify the TLS handshake and certificate without sending an HTTP request. Remote destinations and client-selected proxy targets are skipped.
+
+The JSON report includes `ok`, `warnings`, `errors` and `channels`. Each channel has
+`name`, `ok` and `checks` with `check`, `status` (`pass`, `fail`, `skip`) and `message`.
+Failures exit nonzero. Warnings and skips do not prove end-to-end application readiness.
+
 #### `generate`, `hosts`, and `test`
 
 - `generate` writes a commented template to a new file. Replacing a regular file requires `--force`.
@@ -221,6 +237,21 @@ SSH 异步建连，启动后请用 `status` 查看每条通道。本机 Unix 监
 
 解析 TOML，解析每个 SSH alias 和认证方式，校验 direction 与 endpoint，并在不启动
 监听器的情况下检查跳板密钥文件和 `known_hosts`。路由分组时检查反向 Unix 路径冲突。`validate --strict` 将警告视为错误。
+
+#### `doctor`
+
+启动前和运行中均可执行 `ssh-channels-hub doctor -c config.toml`。
+脚本可用 `ssh-channels-hub doctor --json --timeout 5`。超时按每次网络探测单独计算，单位为正整数秒。
+IPC 和监听检查已有的更短时限仍然适用。诊断会连接配置中的目标，请仅使用可信配置。
+
+- 复用配置校验和跳板预检，确认密码非空，解码本地私钥（包括跳板密钥）。不登录 SSH，不添加主机密钥。
+- 每个不同的首跳只建立一次 TCP 连接。使用跳板时仅连接第一跳，无法确认 SSH 协议、后续跳板或服务器是否接受凭证。
+- 服务运行时复用 `test` 的通道匹配、监听注册和连接检查。没有 IPC 端口记录时，短暂绑定本地 TCP 监听，检查 Unix Socket 路径和私有目录，不创建文件，跳过远端注册检查。IPC 记录无效或过期会导致诊断失败。
+- 对反向转发的固定本地目标探测 TCP 或 Unix Socket。HTTP 网关会验证 TLS 握手和证书，不发送 HTTP 请求。跳过远端目标和由代理客户端选择的目标。
+
+JSON 报告包含 `ok`、`warnings`、`errors` 和 `channels`。每条通道有 `name`、`ok` 和 `checks`，
+检查项含 `check`、`status`（`pass`、`fail`、`skip`）和 `message`。失败时返回非零退出码。
+警告和跳过项不导致失败，诊断通过也不能保证应用端到端可用。
 
 #### `generate`、`hosts` 和 `test`
 
