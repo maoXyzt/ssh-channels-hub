@@ -667,3 +667,131 @@ mode = "http-gateway"
   assert!(local.scheme.is_none());
   assert!(config.build_channels().is_ok());
 }
+
+#[test]
+fn short_forms_normalize_to_explicit_channels() {
+  for (fields, dir, mode, local, remote) in [
+    (
+      "L=5432",
+      Direction::LocalToRemote,
+      ChannelMode::Tcp,
+      "127.0.0.1:5432",
+      "127.0.0.1:5432",
+    ),
+    (
+      "R='8080:3000'",
+      Direction::RemoteToLocal,
+      ChannelMode::Tcp,
+      "127.0.0.1:3000",
+      "127.0.0.1:8080",
+    ),
+    (
+      "L='auto:db:3306'",
+      Direction::LocalToRemote,
+      ChannelMode::Tcp,
+      "127.0.0.1:0",
+      "db:3306",
+    ),
+    (
+      "R='[::1]:auto:[::1]:80'",
+      Direction::RemoteToLocal,
+      ChannelMode::Tcp,
+      "[::1]:80",
+      "[::1]:0",
+    ),
+    (
+      "R='8443:443'\nmode='http-gateway'",
+      Direction::RemoteToLocal,
+      ChannelMode::HttpGateway,
+      "127.0.0.1:443",
+      "127.0.0.1:8443",
+    ),
+    (
+      "local='auto'\nremote=22\ndirection='local->remote'",
+      Direction::LocalToRemote,
+      ChannelMode::Tcp,
+      "127.0.0.1:0",
+      "127.0.0.1:22",
+    ),
+    (
+      "mode='http-gateway'\nremote=8080\nlocal='https://api.test'",
+      Direction::RemoteToLocal,
+      ChannelMode::HttpGateway,
+      "api.test:443",
+      "127.0.0.1:8080",
+    ),
+  ] {
+    let config = parse(&format!(
+      "[[channels]]\nname='db'\nhost='myserver'\n{fields}"
+    ));
+    config.build_channels().unwrap();
+    let c = &config.channels[0];
+    assert_eq!(c.direction, dir);
+    assert_eq!(c.mode, mode);
+    assert_eq!(c.local.as_ref().unwrap().to_string(), local);
+    assert_eq!(c.remote.to_string(), remote);
+    let expanded = toml::to_string(c).unwrap();
+    assert!(expanded.contains("hostname =") && expanded.contains("direction ="));
+    assert_eq!(
+      toml::to_string(&toml::from_str::<ConnectionConfig>(&expanded).unwrap()).unwrap(),
+      expanded
+    );
+  }
+  for (key, mode) in [
+    ("http", ChannelMode::Http),
+    ("mixed", ChannelMode::Mixed),
+    ("socks5", ChannelMode::Socks5),
+  ] {
+    let config = parse(&format!(
+      "[[channels]]\nname='proxy'\nhost='myserver'\n{key}=1080"
+    ));
+    let c = &config.channels[0];
+    assert_eq!(c.mode, mode);
+    assert_eq!(c.remote.to_string(), "127.0.0.1:1080");
+    assert_eq!(c.direction, Direction::RemoteToLocal);
+    assert!(c.local.is_none());
+    config.build_channels().unwrap();
+    let inferred = parse(&format!(
+      "[[channels]]\nname='p'\nhost='myserver'\nmode='{key}'\nremote='auto'"
+    ));
+    assert_eq!(inferred.channels[0].direction, Direction::RemoteToLocal);
+    assert_eq!(inferred.channels[0].remote.port, 0);
+    inferred.build_channels().unwrap();
+  }
+}
+
+#[test]
+fn invalid_or_conflicting_shortcuts_are_rejected() {
+  for fields in [
+    "L=0",
+    "direction='local->remote'\nlocal=1234\nremote='127.0.0.1:0'",
+    "direction='remote->local'\nlocal='0'\nremote=1234",
+    "direction='local->remote'\nlocal=1234\nremote=0",
+    "L=-1",
+    "L=65536",
+    "L=1.5",
+    "L='8080:auto'",
+    "L='auto'",
+    "L='auto:0'",
+    "R='bad:port'",
+    "L=1\nR=2",
+    "L=1\nlocal=2",
+    "R=1\ndirection='remote->local'",
+    "R=1\nmode='http'",
+    "L=1\nhostname='other'",
+    "mixed=1\nhttp=2",
+    "socks5='0.0.0.0:1080'",
+    "http=80\nmode='http'",
+    "R=80\nmixed=80",
+    "direction='remote->local'\nlocal='auto'\nremote=80",
+    "local=22\nremote=80",
+  ] {
+    assert!(
+      toml::from_str::<AppConfig>(&format!(
+        "[[channels]]\nname='db'\nhost='myserver'\n{fields}"
+      ))
+      .is_err(),
+      "{fields}"
+    );
+  }
+}

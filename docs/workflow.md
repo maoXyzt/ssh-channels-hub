@@ -4,6 +4,21 @@
 
 ## English
 
+### Short forms
+
+In v0.13.0, use `host` as an alias for `hostname`. Bare port integers bind or connect on 127.0.0.1. Use `"auto"` on the listening side for port zero. TCP destination ports must be nonzero, including quoted ports. Ordinary TCP still requires an explicit direction unless you specify `L` or `R`.
+
+```toml
+[[channels]]
+name = "database"
+host = "prod"
+L = "auto:5432"
+```
+
+`L` listens locally and `R` remotely. The CLI flags `-L` and `-R` share the grammar. A single port uses the same port on both ends. Two ports give listener then destination. Longer forms use `[BIND:]PORT:HOST:PORT`, with brackets around IPv6. Keep explicit fields for Unix sockets. Do not combine a shortcut with another shortcut or with direction, local or remote.
+
+For a reverse proxy, replace the L line with `socks5 = 1080`, `http = 8080` or `mixed = 7890`. These request loopback only. Check server GatewayPorts before use. With explicit fields, proxy and HTTP gateway modes imply reverse forwarding. An HTTP gateway also accepts `R = "8080:api.example.com:443"` with `mode = "http-gateway"`.
+
 ### 1. Process startup
 
 ```text
@@ -220,6 +235,21 @@ Ctrl+C or IPC stop
   route groups.
 
 ## 中文
+
+### 配置简写
+
+从 v0.13.0 起可用 `host` 代替 `hostname`。整数端口对应 127.0.0.1，监听侧可用 `"auto"` 动态分配端口。TCP 目标端口不能为 0，带引号的端口同样适用。普通 TCP 未使用 `L` 或 `R` 时仍需指定方向。
+
+```toml
+[[channels]]
+name = "database"
+host = "prod"
+L = "auto:5432"
+```
+
+`L` 在本地监听，`R` 在远端监听。命令行 `-L` 和 `-R` 采用相同规则。单端口表示两端相同，双端口依次指定监听端和目标端。完整格式为 `[绑定地址:]监听端口:目标主机:目标端口`，IPv6 地址加方括号。Unix 套接字使用完整字段。简写互斥，不可同时填写 direction、local 或 remote。
+
+反向代理可将 L 行替换为 `socks5 = 1080`、`http = 8080` 或 `mixed = 7890`。这些简写只请求回环监听，请核对服务器 GatewayPorts。使用完整字段时，代理和 HTTP 网关模式可省略反向转发方向。网关也支持 `R = "8080:api.example.com:443"` 搭配 `mode = "http-gateway"`。
 
 ### 1. 进程启动
 

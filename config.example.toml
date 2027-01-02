@@ -48,6 +48,12 @@
 # Query it after connection or reconnection with ssh-channels-hub port NAME.
 
 # --- Channel definitions ---
+
+# v0.13.0 shortcut for an additional channel
+# [[channels]]
+# name = "postgres"
+# host = "example-server"
+# L = "auto:5432"
 # `hostname` is the SSH config Host alias.
 # `local` / `remote` accept "host:port" (host defaults to 127.0.0.1) or an
 # HTTP/HTTPS URL — they always mean the local / remote side, regardless of direction.

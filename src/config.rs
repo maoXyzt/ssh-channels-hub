@@ -1,6 +1,8 @@
 use crate::error::{AppError, Result};
 use crate::ssh_config;
+mod shorthand;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+pub(crate) use shorthand::forward_endpoints;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
@@ -323,7 +325,7 @@ pub struct GatewayTimeouts {
 /// - `local->remote` (ssh -L): listen on `local`, forward to `remote`.
 /// - `remote->local` (ssh -R): server binds `remote`, bridge to `local` here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "shorthand::RawChannel")]
 pub struct ConnectionConfig {
   pub name: String,
   /// SSH config Host alias (the `<alias>` in a `Host <alias>` block).
